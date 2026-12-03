@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>摸会鱼儿</title>
+<style>html,body{margin:0;height:100%;background:#7cc8ff;overflow:hidden;-webkit-user-select:none;user-select:none}canvas{display:block;width:100%;height:100%;touch-action:none}
+#err{position:fixed;left:8px;bottom:8px;color:#fff;background:rgba(200,0,0,.7);font:12px monospace;padding:4px 8px;display:none;max-width:90%;z-index:9}</style></head>
+<body><canvas id="c"></canvas><div id="err"></div>
+<script>
+window.addEventListener('error', e => { const d = document.getElementById('err'); d.style.display = 'block'; d.textContent = e.message + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno; });
+// Dev loader: plain ordered scripts (WeChat build = the same files, listed in game.js)
+const SRC = ['lib/three.min.js', 'src/platform.js', 'src/procgen.js', 'src/data.js', 'src/util.js', 'src/trees.js', 'src/fish3d.js', 'src/env.js', 'src/rod.js', 'src/items3d.js', 'src/save.js', 'src/quests.js', 'src/audio.js', 'src/art.js', 'src/ui.js', 'src/post.js', 'src/scenes.js', 'src/lake.js', 'src/sea.js', 'src/mine.js', 'src/fishing.js', 'src/screens.js', 'src/main.js'];
+(async () => { const v = location.search || ('?' + Date.now()); for (const f of SRC) await new Promise(r => { const s = document.createElement('script'); s.src = f + v; s.onload = r; s.onerror = () => { console.warn('missing', f); r(); }; document.head.append(s); }); })();
+</script></body></html>

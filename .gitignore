@@ -1,0 +1,7 @@
+node_modules/
+*.bak
+tools/_*
+tools/serve*.js
+tools/*.png
+.DS_Store
+Thumbs.db

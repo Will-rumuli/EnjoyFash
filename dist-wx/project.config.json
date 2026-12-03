@@ -1,0 +1,12 @@
+{
+  "description": "摸会鱼儿",
+  "setting": {
+    "urlCheck": false,
+    "es6": true,
+    "postcss": false,
+    "minified": true
+  },
+  "compileType": "game",
+  "appid": "touristappid",
+  "projectname": "EnjoyFash"
+}

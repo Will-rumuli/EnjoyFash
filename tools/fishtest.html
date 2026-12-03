@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><body style="margin:0;background:#bfe6ff"><canvas id="c" style="display:none"></canvas><div id="o" style="display:flex;flex-wrap:wrap"></div>
+<script>
+const v = Date.now(); window.__errs = []; addEventListener('error', e => __errs.push(e.message));
+const files = ['../lib/three.min.js', '../src/platform.js', '../src/procgen.js', '../src/data.js', '../src/fish3d.js'];
+(async () => { for (const f of files) await new Promise(r => { const s = document.createElement('script'); s.src = f + '?' + v; s.onload = r; s.onerror = r; document.head.append(s); });
+  const R = new THREE.WebGLRenderer({ canvas: document.getElementById('c'), antialias: true, alpha: true });
+  for (const f of Data.FISH) { const c = Fish3D.thumb(R, f.id, 200); c.style.width = '240px'; const d = document.createElement('div'); d.append(c); const s = document.createElement('div'); s.textContent = f.name; d.append(s); document.getElementById('o').append(d); }
+  window.__done = true; })();
+</script>
