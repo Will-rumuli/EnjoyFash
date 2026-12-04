@@ -1,0 +1,9 @@
+{
+  "name": "player",
+  "version": "1.0.0",
+  "description": "玩家账号与云存档同步",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}
