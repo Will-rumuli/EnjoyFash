@@ -127,41 +127,81 @@ const PG = (() => {
     return { mesh, U };
   }
 
-  // ---------- water: sum of directional deep-water sines (GPU + identical CPU copy) ----------
-  const WAVES = [[.25, .55, .10], [-.5, .9, .06], [.9, 1.5, .035], [1.6, 2.4, .015], [-1.15, 3.7, .006], [2.3, 5.3, .004]];   // [dir angle, k, amplitude]
-  const waveH = (x, z, t, amp) => { let h = 0; for (const [a, k, A] of WAVES) h += A * amp * Math.sin((x * Math.cos(a) + z * Math.sin(a)) * k - t * Math.sqrt(9.8 * k)); return h; };
-  const GLSL_WAVES = `uniform float uAmp; vec3 wsum(vec2 p, float t){ float h = 0.; vec2 g = vec2(0.);
-    ${WAVES.map(([a, k, A]) => `{ vec2 d = vec2(${Math.cos(a).toFixed(4)}, ${Math.sin(a).toFixed(4)}); float ph = dot(p, d) * ${k.toFixed(3)} - t * ${Math.sqrt(9.8 * k).toFixed(4)}; h += ${A} * uAmp * sin(ph); g += d * (${(A * k).toFixed(5)} * uAmp * cos(ph)); }`).join('\n')}
-    return vec3(h, g); }`;
+  // ---------- water: Gerstner swell (GPU + identical CPU copy) ----------
+  // [dir angle, k, amplitude]. The same six components drive the vertex displacement, the per-pixel analytic normal and PG.waveH on the CPU.
+  const WAVES = [[.25, .55, .10], [-.5, .9, .06], [.9, 1.5, .035], [1.6, 2.4, .015], [-1.15, 3.7, .006], [2.3, 5.3, .004]];
+  const WV = WAVES.map(([a, k, A]) => ({ dx: Math.cos(a), dz: Math.sin(a), k, A, w: Math.sqrt(9.8 * k), cap: .9 / (k * WAVES.length) })), NW = WV.length;
+  // Gerstner crests bunch up sideways. The sideways travel of each component is capped at .9/(k*N) so the sum can never fold the surface over.
+  // waveH must invert that sideways shift (2 fixed-point steps) to answer "how high is the water at world (x,z)" — floats sit on the surface.
+  const waveH = (x, z, t, amp) => {
+    let px = x, pz = z;
+    for (let it = 0; it < 2; it++) { let ox = 0, oz = 0; for (const w of WV) { const ph = (px * w.dx + pz * w.dz) * w.k - t * w.w, a = Math.min(w.A * amp, w.cap), c = Math.cos(ph); ox += w.dx * a * c; oz += w.dz * a * c; } px = x - ox; pz = z - oz; }
+    let h = 0; for (const w of WV) h += w.A * amp * Math.sin((px * w.dx + pz * w.dz) * w.k - t * w.w); return h;
+  };
+  const wv = (w, fn) => `{ vec2 D = vec2(${w.dx.toFixed(4)}, ${w.dz.toFixed(4)}); float ph = dot(p, D) * ${w.k.toFixed(3)} - t * ${w.w.toFixed(4)}, a = min(${w.A} * uAmp, ${w.cap.toFixed(5)}), c = cos(ph), s = sin(ph); ${fn} }`;
+  const GLSL_WAVES = `uniform float uAmp;
+    vec3 wdisp(vec2 p, float t){ vec3 d = vec3(0.);
+      ${WV.map(w => wv(w, `d += vec3(D.x * a * c, ${w.A} * uAmp * s, D.y * a * c);`)).join('\n')}
+      return d; }
+    vec3 wnrm(vec2 p, float t){ vec2 g = vec2(0.); float y = 1.;
+      ${WV.map(w => wv(w, `g += D * (${(w.A * w.k).toFixed(5)} * uAmp * c); y -= ${w.k.toFixed(3)} * a * s;`)).join('\n')}
+      return vec3(-g.x, y, -g.y); }`;
+  // 256² tileable ripple normal map: a sum of sines with integer wave vectors tiles perfectly, so no seams at any scroll offset
+  let ripple = null;
+  function rippleNormal() {
+    if (ripple) return ripple;
+    const S = 256, R = rng(90210), cv = Platform.createCanvas(S, S), g = cv.getContext('2d'), img = g.createImageData(S, S), d = img.data, comps = [];
+    for (let i = 0; i < 18; i++) { const kx = Math.round((R() * 2 - 1) * 11), ky = Math.round((R() * 2 - 1) * 11), k = Math.hypot(kx, ky); if (k > 1.5) comps.push([kx, ky, R() * 6.2832, 1 / Math.pow(k, 1.3)]); }
+    const H = new Float32Array(S * S); let lo = 1e9, hi = -1e9;
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { let h = 0; for (const [kx, ky, ph, a] of comps) h += a * Math.sin((x * kx + y * ky) * 6.2831853 / S + ph); H[y * S + x] = h; if (h < lo) lo = h; if (h > hi) hi = h; }
+    for (let i = 0; i < S * S; i++) { const v = (H[i] - lo) / (hi - lo) * 255; d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; d[i * 4 + 3] = 255; }
+    g.putImageData(img, 0, 0); ripple = Gfx.normalTex(cv, 5);
+    return ripple;
+  }
+  // disp>0 marks the displaced near layer (transparent, depth-aware); disp===0 is the flat opaque horizon sheet
   function water(size, segs, disp, U) {
     U = Object.assign({ uTime: { value: 0 }, uAmp: { value: .3 }, uRain: { value: 0 }, uDisp: { value: disp }, uRip: { value: [0, 1, 2, 3].map(() => new THREE.Vector4(0, 0, 0, 0)) },
-      uShallow: { value: new THREE.Color(.02, .15, .15) }, uDeep: { value: new THREE.Color(.004, .04, .06) }, uLight: { value: 1 }, uFogD: { value: .0022 }, uFlow: { value: new THREE.Vector2(0, 0) } }, PAL_DEFAULTS(), U);
-    const m = new THREE.ShaderMaterial({ uniforms: U,
-      vertexShader: `uniform float uTime, uDisp; varying vec3 vW; ${GLSL_WAVES}
-        void main(){ vec4 w = modelMatrix * vec4(position, 1.); w.y += wsum(w.xz, uTime).x * uDisp; vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-      fragmentShader: `uniform float uTime, uRain, uLight, uFogD; uniform vec3 uShallow, uDeep; uniform vec2 uFlow; uniform vec4 uRip[4]; varying vec3 vW; ${GLSL_NOISE} ${GLSL_PAL} ${GLSL_WAVES}
+      uShallow: { value: new THREE.Color(.02, .15, .15) }, uDeep: { value: new THREE.Color(.004, .04, .06) }, uLight: { value: 1 }, uFogD: { value: .0022 }, uFlow: { value: new THREE.Vector2(0, 0) },
+      uNrm: { value: rippleNormal() }, uEnv: { value: null }, uEnvK: { value: 0 }, uAbsorb: { value: 1.1 }, uHole: { value: 0 },
+      tDepth: Gfx.U.tDepth, uDepthK: Gfx.U.uDepthK, uScr: Gfx.U.uScr }, PAL_DEFAULTS(), U);
+    const m = new THREE.ShaderMaterial({ uniforms: U, transparent: disp > 0, depthWrite: disp === 0,
+      // 近景水面不写深度（深度要留给湖床），所以后处理分不清「水」和「天空」：把水像素的 alpha 抹成 0，屏幕空间光晕据此跳过水面
+      blending: disp > 0 ? THREE.CustomBlending : THREE.NormalBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.ZeroFactor,
+      // PMREM is always 256² per face (4*256 tall cubeUV atlas); setEnv() rewrites these if a generator ever hands over another size
+      defines: { ENVMAP_TYPE_CUBE_UV: '', CUBEUV_TEXEL_WIDTH: (1 / 768).toFixed(9), CUBEUV_TEXEL_HEIGHT: (1 / 1024).toFixed(9), CUBEUV_MAX_MIP: '8.0' },
+      vertexShader: `uniform float uTime, uDisp; varying vec3 vW; varying vec2 vP0; varying float vH, vZ; ${GLSL_WAVES}
+        void main(){ vec4 w = modelMatrix * vec4(position, 1.); vP0 = w.xz; vec3 d = wdisp(w.xz, uTime) * uDisp; w.xyz += d; vH = d.y; vW = w.xyz;
+          vec4 mv = viewMatrix * w; vZ = -mv.z; gl_Position = projectionMatrix * mv; }`,
+      fragmentShader: `uniform float uTime, uRain, uLight, uFogD, uEnvK, uAbsorb, uHole, uDepthK; uniform vec3 uShallow, uDeep; uniform vec2 uFlow, uScr; uniform vec4 uRip[4];
+        uniform sampler2D uNrm, uEnv, tDepth; varying vec3 vW; varying vec2 vP0; varying float vH, vZ; ${GLSL_NOISE} ${GLSL_PAL} ${GLSL_WAVES}
+        #include <cube_uv_reflection_fragment>
         vec2 ring(vec2 p, vec4 r){ if (r.w < .001) return vec2(0.); vec2 q = p - r.xy; float d = length(q) + 1e-3, x = d - r.z, e = exp(-x*x / 1.2);
           return q / d * (r.w * e * (-2. * x / 1.2 * cos(5. * x) - 5. * sin(5. * x)) * (3. / (3. + d))); }
         vec2 drops(vec2 p, float cell){ vec2 q = p / cell, id = floor(q), f = fract(q); float s = h13(vec3(id, 1.)), t = uTime * (.6 + .5 * s) + s * 9., cyc = floor(t), life = fract(t);
           float on = step(h13(vec3(id, cyc)), .1 + .5 * uRain); vec2 c = .2 + .6 * vec2(h13(vec3(id, cyc + 3.)), h13(vec3(id, cyc + 7.)));
           vec2 dv = (f - c) * cell; float d = length(dv), x = (d - life * .3 * cell) / (.01 + .02 * life), r = x * exp(-x*x) * 2.;
           return dv / max(d, 1e-3) * r * (1. - life) * (1. - life) * on; }
-        void main(){ vec2 p = vW.xz; vec3 ws = wsum(p, uTime); vec2 g = ws.yz;
+        void main(){ if (max(abs(vW.x), abs(vW.z)) < uHole) discard;   // the horizon sheet leaves a hole under the near layer so the lake bed shows through
+          vec2 p = vW.xz, q = vP0; vec3 N0 = wnrm(q, uTime); vec2 g = -N0.xz / max(N0.y, .2);
           for (int i = 0; i < 4; i++) g += ring(p, uRip[i]);
           g += (drops(p, .8) + drops(p + 17., .45)) * (.55 * uRain);
           vec2 pf = p - uFlow * uTime; float fl = clamp(length(uFlow), 0., 2.);
-          g += (vec2(vn(vec3(pf * 5., uTime * .6)), vn(vec3(pf * 5. + 9., uTime * .6))) - .5) * (.05 + .05 * uAmp);
-          g += (vec2(vn(vec3(pf * vec2(1.7, 5.5), 3.)), vn(vec3(pf * vec2(1.7, 5.5) + 5., 3.))) - .5) * .24 * fl;
+          // three scrolling layers of the same ripple map at different scales / speeds replace the old per-pixel value noise
+          vec2 n1 = texture2D(uNrm, pf * .043 + vec2(uTime * .011, uTime * .006)).xy * 2. - 1.;
+          vec2 n2 = texture2D(uNrm, pf * .117 + vec2(-uTime * .019, uTime * .013)).xy * 2. - 1.;
+          vec2 n3 = texture2D(uNrm, pf * vec2(.061, .21) + vec2(uTime * .05, 0.)).xy * 2. - 1.;
+          g += (n1 + n2 * .7) * (.05 + .06 * uAmp) + n3 * .2 * fl;
           vec3 N = normalize(vec3(-g.x, 1., -g.y)), V = normalize(cameraPosition - vW), R = reflect(-V, N); R.y = max(R.y, .02);
           float F = .03 + .97 * pow(1. - max(dot(N, V), 0.), 5.);
-          float crest = clamp(ws.x / (.16 * uAmp + .02), 0., 1.);
+          float crest = clamp(vH / (.16 * uAmp + .02), 0., 1.);
           vec3 body = mix(uDeep, uShallow, .25 + .75 * crest) * (.85 + .3 * vn(vec3(p * .8, uTime * .2))) * (.25 + .75 * uLight);
           body += uShallow * .6 * pow(crest, 3.) * uLight * (1. - uStorm);
-          vec3 col = mix(body, skyBase(R), F);
+          // reflection: the scene's own PMREM sky (clouds included) once Env has produced it, analytic gradient until then
+          vec3 col = mix(body, mix(skyBase(R), textureCubeUV(uEnv, R, .035).rgb, uEnvK), F);
           float sd = max(dot(R, uSun), 0.); col += uSunC * F * (55. * pow(sd, 1200.) + 3. * pow(sd, 120.) + .3 * pow(sd, 12.)) * (1. - uStorm * .85);
           { float dist = length(cameraPosition - vW), fade = 1. / (1. + dist * .004);
-            vec2 sp = p * 9.; vec2 jg = vec2(vn(vec3(sp, uTime * 1.3)), vn(vec3(sp + 31., uTime * 1.1))) - .5;
-            vec2 jg2 = vec2(vn(vec3(p * 23., uTime * 2.1)), vn(vec3(p * 23. + 7., uTime * 1.9))) - .5;
+            vec2 jg = texture2D(uNrm, p * .31 + vec2(uTime * .043, uTime * .031)).xy - .5;
+            vec2 jg2 = texture2D(uNrm, p * .83 + vec2(-uTime * .06, uTime * .052)).xy - .5;
             vec3 Ng = normalize(vec3(-g.x * 1.6 - jg.x * .55 - jg2.x * .3, 1., -g.y * 1.6 - jg.y * .55 - jg2.y * .3));
             vec3 Rg = reflect(-V, Ng); Rg.y = max(Rg.y, .01);
             float sg = max(dot(normalize(Rg), uSun), 0.);
@@ -170,10 +210,21 @@ const PG = (() => {
             col += uSunC * streak * fade * (.35 + .65 * pathW) * (1. - uStorm * .9) * (1. - .7 * smoothstep(.0, .25, uRain)) * (.5 + .4 * F) * .8; }
           col += vec3(.9) * smoothstep(.74, 1., crest) * clamp(uAmp - .9, 0., 1.) * .5 * uLight;
           float fog = 1. - exp(-length(cameraPosition - vW) * uFogD); col = mix(col, palHor() * .92, fog);
-          gl_FragColor = vec4(col, 1.); }` });
+          // water column from the previous frame's linear depth: the view-space gap gives the soft intersection line, the reconstructed
+          // bed height (ray through this pixel × depth) gives the real vertical depth — shallow water over a gentle beach stays clear
+          float dz = texture2D(tDepth, gl_FragCoord.xy / uScr).r;
+          vec3 fw = normalize(vW - cameraPosition); float cs = max(dot(fw, -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2])), .05);
+          float d = uDepthK > .5 ? max(dz - vZ, 0.) : 1e3, dv = uDepthK > .5 ? max(vW.y - (cameraPosition.y + fw.y * dz / cs), 0.) : 1e3;
+          float fo = smoothstep(.16, 0., dv) * (.5 + .5 * vn(vec3(p * 2.1, uTime * .4)));
+          col = mix(col, vec3(.92, .96, 1.) * (.35 + .65 * uLight), fo * .75);
+          gl_FragColor = vec4(col, max(smoothstep(0., .05, d) * (1. - exp(-dv * uAbsorb)), fo)); }` });
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size, segs, segs).rotateX(-Math.PI / 2), m); mesh.frustumCulled = false;
+    mesh.renderOrder = -1;   // first among the transparent objects: splashes, rain and the fishing line must still draw on top of the surface
     const ev = []; let ring = 0;
     return { mesh, U, spawn(x, z, t0, amp = 1) { ev[ring++ & 3] = { x, z, t0, amp }; },
+      // Env hands over its PMREM texture; the cubeUV lookup needs the atlas size baked in as defines
+      setEnv(tex) { U.uEnv.value = tex || null; U.uEnvK.value = tex ? 1 : 0; if (!tex || !tex.image) return; const hh = tex.image.height, mm = Math.log2(hh) - 2, tw = (1 / (3 * Math.max(Math.pow(2, mm), 112))).toFixed(9), th = (1 / hh).toFixed(9), ms = mm.toFixed(1), df = m.defines;
+        if (df.CUBEUV_TEXEL_WIDTH !== tw || df.CUBEUV_TEXEL_HEIGHT !== th || df.CUBEUV_MAX_MIP !== ms) { df.CUBEUV_TEXEL_WIDTH = tw; df.CUBEUV_TEXEL_HEIGHT = th; df.CUBEUV_MAX_MIP = ms; m.needsUpdate = true; } },
       update(t) { U.uTime.value = t; for (let i = 0; i < 4; i++) { const e = ev[i]; if (!e) continue; const a = t - e.t0; U.uRip.value[i].set(e.x, e.z, Math.max(a, 0) * 3, a < 0 ? 0 : e.amp * .3 * Math.exp(-a / 1.6) * sm(0, .08, a)); } } };
   }
   // ---------- rain streaks in a box riding with the camera (stateless) ----------
@@ -198,27 +249,84 @@ const PG = (() => {
   }
 
   // ---------- particles as closed-form functions of time ----------
+  // 受光云团贴图：rg = 凸起法线、b = 厚度、a = 密度。雾片 / 烟尘靠它才有体积感（原来只是一张平圆片）
+  let _puff = null;
+  function puffTex() {
+    if (_puff) return _puff;
+    const S = 128, hs = new Float32Array(S * S), cv = Platform.createCanvas(S, S), g = cv.getContext('2d'), im = g.createImageData(S, S), d = im.data;
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const u = x / S * 2 - 1, v = y / S * 2 - 1, n = fbm(u * 2.4 + 7.3, v * 2.4, 1.7, 4); hs[y * S + x] = clamp((1 - Math.hypot(u, v)) * 1.6 - (1 - n) * 1.1); }
+    const H = (x, y) => hs[Math.max(0, Math.min(S - 1, y)) * S + Math.max(0, Math.min(S - 1, x))];
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const i = (y * S + x) * 4, h = hs[y * S + x], dx = (H(x + 1, y) - H(x - 1, y)) * 3, dy = (H(x, y + 1) - H(x, y - 1)) * 3, l = 1 / Math.hypot(dx, dy, 1);
+      d[i] = (-dx * l * .5 + .5) * 255; d[i + 1] = (dy * l * .5 + .5) * 255; d[i + 2] = h * 255; d[i + 3] = sm(0, .45, h) * 255; }
+    g.putImageData(im, 0, 0); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.flipY = false;   // flipY=false：画布第 0 行对应 gl_PointCoord 顶部，法线 y 方向才和视空间一致
+    return _puff = t;
+  }
   function particles(cfg) {
-    const c = Object.assign({ n: 500, origin: new THREE.Vector3(), dir: new THREE.Vector3(0, 1, 0), spread: .4, speed: 8, life: 1.5, gravity: 9, size: 8, drag: 1.2, t0: -100, dur: 1, color0: new THREE.Color(1, .9, .5), color1: new THREE.Color(1, .15, 0), seed: 7, loop: false, additive: true }, cfg);
+    const c = Object.assign({ n: 500, origin: new THREE.Vector3(), dir: new THREE.Vector3(0, 1, 0), spread: .4, speed: 8, life: 1.5, gravity: 9, size: 8, drag: 1.2, t0: -100, dur: 1, color0: new THREE.Color(1, .9, .5), color1: new THREE.Color(1, .15, 0), seed: 7, loop: false, additive: true, lit: false, blink: false, ground: 0, k: 1 }, cfg);
     const R = rng(c.seed), seeds = new Float32Array(c.n * 4);
     for (let i = 0; i < c.n; i++) seeds.set([R(), R(), R(), R()], i * 4);
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(c.n * 3), 3)); g.setAttribute('aS', new THREE.BufferAttribute(seeds, 4));
-    const U = { uT: { value: 0 }, uO: { value: c.origin }, uD: { value: c.dir.clone().normalize() }, uC0: { value: c.color0 }, uC1: { value: c.color1 }, uP: { value: new THREE.Vector4(c.spread, c.speed, c.life, c.gravity) }, uQ: { value: new THREE.Vector4(c.size, c.drag, c.t0, c.dur) }, uLoop: { value: c.loop ? 1 : 0 }, uScale: { value: 600 }, uBox: { value: c.box || new THREE.Vector3() } };
-    const m = new THREE.ShaderMaterial({ uniforms: U, transparent: true, depthWrite: false, blending: c.additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-      vertexShader: `attribute vec4 aS; uniform float uT, uLoop, uScale; uniform vec3 uO, uD, uBox; uniform vec4 uP, uQ; varying float vL; ${GLSL_NOISE}
+    const U = { uT: { value: 0 }, uO: { value: c.origin }, uD: { value: c.dir.clone().normalize() }, uC0: { value: c.color0 }, uC1: { value: c.color1 }, uP: { value: new THREE.Vector4(c.spread, c.speed, c.life, c.gravity) }, uQ: { value: new THREE.Vector4(c.size, c.drag, c.t0, c.dur) }, uLoop: { value: c.loop ? 1 : 0 }, uScale: { value: 600 }, uBox: { value: c.box || new THREE.Vector3() }, uBlink: { value: c.blink ? 1 : 0 }, uGrow: { value: c.lit ? 1 : 0 } };
+    const vs = `attribute vec4 aS; uniform float uT, uLoop, uScale, uBlink, uGrow; uniform vec3 uO, uD, uBox; uniform vec4 uP, uQ; varying float vL, vB, vS; varying vec3 vW; ${GLSL_NOISE}
         void main(){ float born = uQ.z + aS.w * uQ.w, age = uT - born; if (uLoop > .5) age = mod(age, uP.z + uQ.w);
-          vL = age / uP.z; gl_Position = vec4(2., 2., 2., 1.); gl_PointSize = 0.;
+          vL = age / uP.z; vS = aS.x; vW = vec3(0.); vB = uBlink > .5 ? pow(max(sin(uT * (1.3 + aS.y * 1.7) + aS.x * 40.), 0.), 3.) : 1.;   // 萤火虫：一明一暗
+          gl_Position = vec4(2., 2., 2., 1.); gl_PointSize = 0.;
           if (age >= 0. && vL < 1.) {
             vec3 t1 = normalize(cross(uD, abs(uD.y) > .9 ? vec3(1,0,0) : vec3(0,1,0))), t2 = cross(uD, t1); float a = aS.x * 6.2832, r = sqrt(aS.y) * uP.x;
             vec3 v = normalize(uD + (t1 * cos(a) + t2 * sin(a)) * r) * uP.y * (.4 + .6 * aS.z);
             float k = max(uQ.y, .001), e = (1. - exp(-k * age)) / k;
             vec3 p = uO + (aS.xyz - .5) * uBox + v * e - vec3(0., uP.w * .5 * age * age, 0.);
             p.x += (vn(vec3(aS.xy * 9., age * 1.5)) - .5) * age * .5;
-            vec4 pos = modelViewMatrix * vec4(p, 1.); gl_Position = projectionMatrix * pos; gl_PointSize = uQ.x * uScale / -pos.z * sin(3.1416 * clamp(vL, 0., 1.)) * (.5 + aS.z); } }`,
-      fragmentShader: `uniform vec3 uC0, uC1; varying float vL; void main(){ vec2 q = gl_PointCoord - .5; float d = dot(q, q) * 4.; if (d > 1.) discard;
-        gl_FragColor = vec4(mix(uC0, uC1, vL) * (1. - d), (1. - d) * .9); }` });
+            vW = p; vec4 pos = modelViewMatrix * vec4(p, 1.); gl_Position = projectionMatrix * pos;
+            gl_PointSize = uQ.x * uScale / -pos.z * mix(sin(3.1416 * clamp(vL, 0., 1.)) * (.5 + aS.z), (.55 + .45 * vL) * (.7 + .6 * aS.z), uGrow); } }`;   // 云团随寿命长大而不是先大后小
+    // 受光云团：环绕光照 + 逆光前向散射 + 随寿命从边缘侵蚀 + 贴地软接触 + 近镜淡出 + 按场景雾量融进天际色；输出预乘 alpha
+    const litFs = `uniform sampler2D uPuff; uniform vec3 uC0, uC1; uniform float uFogD, uGround, uK; varying float vL, vS; varying vec3 vW; ${GLSL_PAL}
+        void main(){ float a0 = vS * 6.2832 + vL * (vS - .5) * 1.6, cs = cos(a0), sn = sin(a0); vec2 q = gl_PointCoord - .5; vec2 uv = vec2(q.x * cs - q.y * sn, q.x * sn + q.y * cs) + .5;
+          if (uv.x < 0. || uv.x > 1. || uv.y < 0. || uv.y > 1.) discard;
+          vec4 t = texture2D(uPuff, uv); float er = vL * .7, a = smoothstep(er, er + .3, t.a); if (a < .01) discard;
+          vec2 nxy = (t.rg * 2. - 1.) * 1.3; vec3 n = normalize(vec3(nxy, sqrt(max(1. - dot(nxy, nxy), .05))));
+          vec3 nw = normalize((vec4(n, 0.) * viewMatrix).xyz), V = normalize(vW - cameraPosition);
+          float wrap = clamp((dot(nw, uSun) + .45) / 1.45, 0., 1.), back = pow(clamp(dot(V, uSun), 0., 1.), 5.);
+          vec3 col = mix(uC0, uC1, vL) * (uHor * .55 + uZen * .25 + uSunC * wrap * .8) + uSunC * back * t.b * .55 * (1. - uStorm);
+          float dist = length(vW - cameraPosition); col = mix(col, palHor() * .92, 1. - exp(-dist * uFogD));
+          a *= smoothstep(0., .3, vW.y - uGround) * smoothstep(.6, 2.5, dist) * uK;
+          gl_FragColor = vec4(col * a, a); }`;
+    const m = c.lit ? new THREE.ShaderMaterial({ uniforms: Object.assign(U, { uPuff: { value: puffTex() }, uGround: { value: c.ground }, uK: { value: c.k }, uFogD: { value: c.fog === undefined ? .002 : c.fog } }, c.pal || PAL_DEFAULTS()), transparent: true, depthWrite: false,
+        blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor, vertexShader: vs, fragmentShader: litFs })
+      : new THREE.ShaderMaterial({ uniforms: U, transparent: true, depthWrite: false, blending: c.additive ? THREE.AdditiveBlending : THREE.NormalBlending, vertexShader: vs,
+        fragmentShader: `uniform vec3 uC0, uC1; varying float vL, vB; void main(){ vec2 q = gl_PointCoord - .5; float d = dot(q, q) * 4.; if (d > 1.) discard;
+          gl_FragColor = vec4(mix(uC0, uC1, vL) * (1. - d) * vB, (1. - d) * .9 * vB); }` });
     const pts = new THREE.Points(g, m); pts.frustumCulled = false; pts.renderOrder = 5;
     return { points: pts, U, burst(t, x, y, z) { U.uQ.value.z = t; if (x !== undefined) U.uO.value.set(x, y, z); }, update(t, h) { U.uT.value = t; if (h) U.uScale.value = h * .5; } };
+  }
+
+  // ---------- 水花：实例化四边形沿速度方向拉伸（原来是一堆圆点，看不出「溅」的方向）----------
+  // 运动公式和 particles 完全一致（闭式解），只是把点精灵换成朝向相机的细长四边形：速度越快拉得越长，落地前自然散成水滴
+  function spray(cfg) {
+    const c = Object.assign({ n: 300, origin: new THREE.Vector3(), dir: new THREE.Vector3(0, 1, 0), spread: .6, speed: 3, life: .9, gravity: 9, size: .014, len: .08, drag: .8, t0: -100, dur: 1, color0: new THREE.Color(1, 1, 1), color1: new THREE.Color(.8, .9, 1), seed: 11, box: new THREE.Vector3(), fog: 0 }, cfg);
+    const R = rng(c.seed), seeds = new Float32Array(c.n * 4); for (let i = 0; i < c.n; i++) seeds.set([R(), R(), R(), R()], i * 4);
+    const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3)); g.setIndex([0, 1, 2, 0, 2, 3]); g.setAttribute('aS', new THREE.InstancedBufferAttribute(seeds, 4)); g.instanceCount = c.n;
+    const U = { uT: { value: 0 }, uO: { value: c.origin }, uD: { value: c.dir.clone().normalize() }, uC0: { value: c.color0 }, uC1: { value: c.color1 }, uP: { value: new THREE.Vector4(c.spread, c.speed, c.life, c.gravity) }, uQ: { value: new THREE.Vector4(c.size, c.drag, c.t0, c.dur) }, uLen: { value: c.len }, uBox: { value: c.box }, uFogD: { value: c.fog }, uSunC: Gfx.U.uSunC };
+    const m = new THREE.ShaderMaterial({ uniforms: U, transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+      vertexShader: `attribute vec4 aS; uniform float uT, uLen; uniform vec3 uO, uD, uBox; uniform vec4 uP, uQ; varying vec2 vQ; varying float vL; varying vec3 vW;
+        void main(){ float born = uQ.z + aS.w * uQ.w, age = uT - born; vL = age / uP.z; vQ = position.xy; vW = vec3(0.); gl_Position = vec4(2., 2., 2., 1.);
+          if (age >= 0. && vL < 1.) {
+            vec3 t1 = normalize(cross(uD, abs(uD.y) > .9 ? vec3(1,0,0) : vec3(0,1,0))), t2 = cross(uD, t1); float a = aS.x * 6.2832, r = sqrt(aS.y) * uP.x;
+            vec3 v = normalize(uD + (t1 * cos(a) + t2 * sin(a)) * r) * uP.y * (.4 + .6 * aS.z);
+            float k = max(uQ.y, .001), e = (1. - exp(-k * age)) / k;
+            vec3 p = uO + (aS.xyz - .5) * uBox + v * e - vec3(0., uP.w * .5 * age * age, 0.);
+            vec3 vel = v * exp(-k * age) - vec3(0., uP.w * age, 0.);   // 位置对时间求导：带阻力的抛体速度
+            vec4 mv = viewMatrix * vec4(p, 1.); vec3 vv = (viewMatrix * vec4(vel, 0.)).xyz; float sp = length(vv);
+            vec3 d = sp > 1e-3 ? vv / sp : vec3(0., 1., 0.), sd = normalize(cross(d, normalize(mv.xyz)));
+            float w = uQ.x * (.6 + .8 * aS.z), l = w + min(sp * uLen, 1.) * .5;
+            mv.xyz += d * position.y * l + sd * position.x * w; vW = p; gl_Position = projectionMatrix * mv; } }`,
+      fragmentShader: `uniform vec3 uC0, uC1, uSunC; uniform float uFogD; varying vec2 vQ; varying float vL; varying vec3 vW;
+        void main(){ float a = (1. - vQ.x * vQ.x) * smoothstep(1., .2, abs(vQ.y)); if (a < .01) discard;
+          vec3 col = mix(uC0, uC1, vL) * (.4 + .8 * uSunC) * (.75 + .25 * (1. - abs(vQ.x)));
+          a *= (1. - vL * vL) * exp(-length(vW - cameraPosition) * uFogD) * .9;
+          gl_FragColor = vec4(col * a, a); }` });
+    const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; mesh.renderOrder = 5;
+    return { points: mesh, U, burst(t, x, y, z) { U.uQ.value.z = t; if (x !== undefined) U.uO.value.set(x, y, z); }, update(t) { U.uT.value = t; } };
   }
 
   // thin camera-facing ribbon through points (fishing lines, ropes)
@@ -251,10 +359,12 @@ const PG = (() => {
     const buf = (sec, fn) => { const n = Math.floor(sec * SR), a = new Float32Array(n); for (let i = 0; i < n; i++) a[i] = fn(i / SR, i); return a; };
     const norm = (a, peak = .9) => { let m = 1e-9; for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i])); const k = peak / m; for (let i = 0; i < a.length; i++) a[i] *= k; return a; };
     const sounds = {};
-    let ctx = null, master = null, verb = null, enabled = true; const cache = new Map(), rawCache = new Map();
+    let ctx = null, master = null, verb = null, enabled = true, bus = null; const cache = new Map(), rawCache = new Map(), pool = new Map();
     function start() {
       if (ctx) { if (ctx.state === 'suspended' && ctx.resume) ctx.resume(); return ctx; }
       ctx = Platform.audioContext(SR); master = ctx.createGain(); master.gain.value = enabled ? .85 : 0; master.connect(ctx.destination);
+      // 分组总线：sfx / amb / bgm / ui 各自一个增益节点挂在 master 上，后面要单独调某一类音量只改一个数
+      bus = {}; for (const k of ['sfx', 'amb', 'bgm', 'ui']) { bus[k] = ctx.createGain(); bus[k].connect(master); }
       try { verb = ctx.createConvolver(); const ir = ctx.createBuffer(2, Math.floor(SR * 1.6), SR); const a = buf(1.6, t => nz() * Math.exp(-t * 3.2) * sm(0, .01, t)), b = buf(1.6, t => nz() * Math.exp(-t * 3.2) * sm(0, .01, t));
         ir.copyToChannel ? (ir.copyToChannel(a, 0), ir.copyToChannel(b, 1)) : (ir.getChannelData(0).set(a), ir.getChannelData(1).set(b));
         verb.buffer = ir; const vg = ctx.createGain(); vg.gain.value = .3; verb.connect(vg); vg.connect(master); } catch (e) { verb = null; }
@@ -266,15 +376,24 @@ const PG = (() => {
     function prepare(name, args) { const key = keyOf(name, args); if (!sounds[name] || cache.has(key) || rawCache.has(key)) return; rawCache.set(key, sounds[name](...(args || []))); }
     function getBuf(name, args) { if (!sounds[name]) return null; const key = keyOf(name, args); let b = cache.get(key);
       if (!b) { let a = rawCache.get(key); if (a) rawCache.delete(key); else a = sounds[name](...(args || [])); b = ctx.createBuffer(1, a.length, SR); b.copyToChannel ? b.copyToChannel(a, 0) : b.getChannelData(0).set(a); cache.set(key, b); } return b; }
-    function chain(s, o) { const g = ctx.createGain(); g.gain.value = o.gain === undefined ? 1 : o.gain; s.connect(g); let n = g;
-      if (o.pan && ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = o.pan; n.connect(p); n = p; }
-      n.connect(master); if (verb && (o.send === undefined ? .2 : o.send) > 0) { const sg = ctx.createGain(); sg.gain.value = o.send === undefined ? .2 : o.send; n.connect(sg); sg.connect(verb); } return g; }
+    // 节点复用：一次 play 要建 gain / panner / send 三个节点，摇轮每 0.1s 触发一次；同参数的链路放进池里复用，
+    // 上一个音源还没播完就临时新建一条（不入会池），播完自动回收
+    function chain(s, o) {
+      const send = o.send === undefined ? .2 : o.send, key = (o.bus || 'sfx') + '|' + (o.pan || 0) + '|' + send, dst = bus[o.bus] || master; let c = pool.get(key);
+      if (!c || c.n > 0) { const g = ctx.createGain(), p = o.pan && ctx.createStereoPanner ? ctx.createStereoPanner() : null; if (p) { p.pan.value = o.pan; g.connect(p); p.connect(dst); } else g.connect(dst);
+        let sg = null; if (verb && send > 0) { sg = ctx.createGain(); sg.gain.value = send; (p || g).connect(sg); sg.connect(verb); }
+        c = { g, n: 0 }; if (!pool.has(key)) pool.set(key, c); }
+      c.g.gain.value = o.gain === undefined ? 1 : o.gain; c.n++; s.connect(c.g); s.onended = () => { c.n--; }; return c.g; }
     function play(name, o = {}) { if (!ctx || !enabled) return null; const b = getBuf(name, o.args); if (!b) return null; const s = ctx.createBufferSource(); s.buffer = b; s.playbackRate.value = o.rate || 1; chain(s, o); s.start(0); return s; }
-    function loop(name, o = {}) { if (!ctx) return null; const b = getBuf(name, o.args); if (!b) return null; const s = ctx.createBufferSource(); s.buffer = b; s.loop = true; const g = chain(s, Object.assign({ send: 0 }, o)); s.start(0); return { setGain(v) { try { g.gain.setTargetAtTime(v, ctx.currentTime, .2); } catch (e) { g.gain.value = v; } }, stop() { try { s.stop(); } catch (e) { } } }; }
-    return { SR, sounds, bq, buf, norm, nz, start, prepare, play, loop, setEnabled(v) { enabled = v; if (master) master.gain.value = v ? .85 : 0; }, get enabled() { return enabled; } };
+    // 空间化：按相机右向量算声像、按距离衰减（1/(1+d·0.15)）；声源离相机太近时不做声像
+    function playAt(name, pos, cam, o = {}) { if (!ctx || !enabled || !cam) return play(name, o);
+      const dx = pos.x - cam.position.x, dy = pos.y - cam.position.y, dz = pos.z - cam.position.z, d = Math.hypot(dx, dy, dz), e = cam.matrixWorld.elements;
+      return play(name, Object.assign({}, o, { pan: (o.pan || 0) + (d < .5 ? 0 : Math.max(-1, Math.min(1, (dx * e[0] + dy * e[1] + dz * e[2]) / d))) * .8, gain: (o.gain === undefined ? 1 : o.gain) / (1 + d * .15) })); }
+    function loop(name, o = {}) { if (!ctx) return null; const b = getBuf(name, o.args); if (!b) return null; const s = ctx.createBufferSource(); s.buffer = b; s.loop = true; const g = chain(s, Object.assign({ send: 0, bus: 'amb' }, o)); s.start(0); return { setGain(v) { try { g.gain.setTargetAtTime(v, ctx.currentTime, .2); } catch (e) { g.gain.value = v; } }, stop() { try { s.stop(); } catch (e) { } } }; }
+    return { SR, sounds, bq, buf, norm, nz, start, prepare, play, playAt, loop, bus: () => bus, setEnabled(v) { enabled = v; if (master) master.gain.value = v ? .85 : 0; }, get enabled() { return enabled; } };
   })();
 
-  return { clamp, lerp, sm, rng, keyed, pulse, noise3, fbm, SD, surface, lathe, sky, water, waveH, rain, particles, ribbon, Synth, GLSL_NOISE, TAU };
+  return { clamp, lerp, sm, rng, keyed, pulse, noise3, fbm, SD, surface, lathe, sky, water, waveH, rain, particles, puffTex, spray, ribbon, Synth, GLSL_NOISE, TAU };
 })();
 
 // 微信小游戏：模块作用域内声明不会自动全局，这里显式挂到 GameGlobal 供其他源文件按原有顺序访问

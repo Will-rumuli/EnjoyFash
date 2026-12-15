@@ -9,10 +9,12 @@ const Sea = (() => {
 
   function create(renderer) {
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(54, 16 / 9, .1, 9000);
-    const sky = PG.sky(); sky.U.uCloud.value = .9; scene.add(sky.mesh);
-    const water = PG.water(7000, 240, 1, {}); water.U.uShallow.value.setRGB(.05, .46, .56); water.U.uDeep.value.setRGB(.01, .16, .34); water.U.uAmp.value = .55; water.U.uFogD.value = .0012; scene.add(water.mesh);
-    const sun = new THREE.DirectionalLight(0xfff0dc, 3.4); scene.add(sun, sun.target); const hemi = new THREE.HemisphereLight(0xa6c8f0, 0x6a6a50, 1); scene.add(hemi); scene.fog = new THREE.FogExp2(0x9ac2e6, .0009);
-    const env = Env.bind({ sky, waters: [water], sun, hemi, scene, renderer }); env.set(.17, .04, .0, 0);
+    const sky = PG.sky(); sky.U.uCloud.value = .33; scene.add(sky.mesh);
+    const water = PG.water(7000, 240, 1, {}); water.U.uShallow.value.setRGB(.12, .56, .70); water.U.uDeep.value.setRGB(.03, .26, .50); water.U.uAmp.value = .55; water.U.uFogD.value = .0008; scene.add(water.mesh);
+    const sun = new THREE.DirectionalLight(0xfff0dc, 3.1); scene.add(sun, sun.target); const hemi = new THREE.HemisphereLight(0xa6c8f0, 0x6a6a50, .85); scene.add(hemi); scene.fog = new THREE.FogExp2(0x9ac2e6, .0006);
+    const env = Env.bind({ sky, waters: [water], sun, hemi, scene, renderer, fogDen: .0006 }); env.set(.5, .03, .0, 0);
+    // 太阳光晕：一张朝向相机的加色 sprite（alpha 不写回，颜色混合用 SrcAlpha/One），低角度的朝阳才有一圈暖晕
+    const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: Util.glowTex(), color: 0xfff0d0, transparent: true, depthWrite: false, fog: false, opacity: .4, blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor })); sunGlow.scale.setScalar(1500); scene.add(sunGlow);
 
     // ---- island (left): heightfield with sand beach, wet edge, grass interior ----
     const IC = { x: -46, z: -58, rx: 52, rz: 30 };
@@ -32,7 +34,7 @@ const Sea = (() => {
     { const R = PG.rng(31), palmV = Trees.variants('palm', 4, 12, { fronds: 18 }), shrubV = Trees.variants('broadleaf', 3, 55, { cards: 300, cs: 1.5, h: 5, branches: 5 }), palms = [], shrubs = [];
       for (let tries = 0; tries < 400 && (palms.length < 22 || shrubs.length < 60); tries++) { const x = IC.x + (R() - .5) * IC.rx * 1.9, z = IC.z + (R() - .5) * IC.rz * 1.9, h = hAt(x, z);
         if (h > 1.0 && h < 5.5 && palms.length < 22 && R() < .5) palms.push({ x, y: h - .15, z, s: 1.7 + R() * 1.1, ry: R() * 6 }); else if (h > 1.8 && shrubs.length < 60 && R() < .5) shrubs.push({ x, y: h - .2, z, s: .5 + R() * .7, ry: R() * 6 }); }
-      Trees.forest(scene, palmV, palms); Trees.forest(scene, shrubV, shrubs); }
+      Gfx.setHf(null); Trees.forest(scene, palmV, palms); Trees.forest(scene, shrubV, shrubs); }   // 海岛没有高度场：清掉上一个钓场留下的那份，免得树被别人的地形遮暗
     // ---- distant mountains (right) + a far islet ----
     function peak(cx, cz, R_, H, seed, tint) { const NX = 110, NZ = 70, pos = [], col = [], idx = [];
       for (let j = 0; j <= NZ; j++) for (let i = 0; i <= NX; i++) { const x = cx + (i / NX - .5) * R_ * 2.4, z = cz + (j / NZ - .5) * R_ * 1.6, d = Math.hypot((x - cx) / R_, (z - cz) / (R_ * .62)), b = Math.max(0, 1 - d), r = PG.fbm(x * .012 + seed, z * .012, 3, 5), rid = 1 - Math.abs(2 * PG.noise3(x * .02 + seed, z * .02, 7) - 1), h = Math.pow(b, 1.15) * H * (.5 + 1.1 * r + .5 * rid * b) - 3; pos.push(x, h, z);
@@ -51,13 +53,14 @@ const Sea = (() => {
     const rod = Rod.build('carbon'), line = PG.ribbon(28, .012, 0xe8f2f6, .8); scene.add(rod.group, line);
     const rbase = new V3(1.12, .9, -.32), rdir = new V3(-.3, .78, -.55), tip = new V3(), pts = [];
     // ---- jumping fish ----
-    const jumps = [], splash = PG.particles({ n: 400, origin: new V3(), dir: new V3(0, 1, 0), spread: .9, speed: 4, life: 1.1, gravity: 9, size: .09, drag: .5, color0: new THREE.Color(1, 1, 1), color1: new THREE.Color(.7, .9, 1), additive: false, box: new V3(.4, .1, .4) }); scene.add(splash.points);
+    const jumps = [], splash = PG.spray({ n: 400, spread: .9, speed: 4, life: 1.1, gravity: 9, size: .028, len: .12, drag: .5, color0: new THREE.Color(1, 1, 1), color1: new THREE.Color(.7, .9, 1), box: new V3(.4, .1, .4), fog: .0012 }); scene.add(splash.points);
     function jump(t) { const id = ['bass', 'silver', 'koi', 'crucian'][Math.floor(Math.random() * 4)], inst = Fish3D.create(id), x = -4 + (Math.random() - .5) * 18, z = -22 - Math.random() * 16; inst.group.scale.setScalar(1.1 + Math.random() * .5); scene.add(inst.group); jumps.push({ inst, t0: t, x, z, dir: Math.random() < .5 ? 1 : -1 }); water.spawn(x, z, t, 1); }
     function updJumps(t) { for (let i = jumps.length - 1; i >= 0; i--) { const j = jumps[i], a = t - j.t0, D = 1.5; if (a > D) { scene.remove(j.inst.group); jumps.splice(i, 1); water.spawn(j.x + j.dir * 3.2, j.z, t, 1.4); splash.burst(t, j.x + j.dir * 3.2, .1, j.z); Sfx.play('splash', { gain: .22, send: .5 }); continue; } const u = a / D, y = 4 * 1.7 * u * (1 - u) - .15, vy = 4 * 1.7 * (1 - 2 * u), ang = Math.atan2(vy, 2.1); j.inst.group.position.set(j.x + j.dir * 3.2 * u, y, j.z); j.inst.group.rotation.set(0, j.dir > 0 ? 0 : Math.PI, j.dir > 0 ? ang * .8 : -ang * .8); Fish3D.update(j.inst, t, .3); } }
 
-    const api = { scene, camera, sky, water, jump, exposure: .92, env,
+    const api = { scene, camera, sky, water, jump, exposure: .96, env,
       update(t, dt) {
-        sky.U.uTime.value = t; water.update(t); env.set(.17, .04, .0, t); updJumps(t); splash.update(t, renderer.domElement.height);
+        sky.U.uTime.value = t; water.update(t); env.set(.5, .03, .0, t); updJumps(t); splash.update(t, renderer.domElement.height);
+        sunGlow.position.copy(camera.position).addScaledVector(Gfx.U.uSun.value, 4000); sunGlow.material.color.copy(Gfx.U.uSunC.value);
         const sw = Math.sin(t * .8), sw2 = Math.sin(t * .53 + 1);
         boat.position.y = .18 + sw * .035; boat.rotation.set(sw2 * .012, 0, sw * .012);
         camera.position.set(Math.sin(t * .09) * .25, 1.72 + sw * .035, 0); camera.lookAt(-6 + Math.sin(t * .06) * 1.5, 1.7 + sw2 * .05, -40); camera.rotation.z += sw * .003;

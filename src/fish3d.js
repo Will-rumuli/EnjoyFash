@@ -111,6 +111,18 @@ const Fish3D = (() => {
     g.strokeStyle = 'rgba(20,10,5,.7)'; g.lineWidth = 3; g.beginPath(); g.moveTo(0, H * .56); g.lineTo(W * .06, H * .58); g.stroke();
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; t.flipY = false; return t;
   }
+  // 鳞片高度图（鳞沟 + 侧线 + 细碎颗粒），转成法线贴图：鱼皮的高光才有鳞片起伏，不再是一张平贴图
+  const _snrm = {};
+  function skinNrm(id, L) {
+    if (_snrm[id]) return _snrm[id];
+    const W = 512, H = 256, c = Platform.createCanvas(W, H), g = c.getContext('2d'), R = rng(id.length * 977 + id.charCodeAt(0) + 5);
+    g.fillStyle = '#808080'; g.fillRect(0, 0, W, H);
+    if (L.scales) { const sz = 14 + (L.scales > .25 ? 6 : 0);
+      for (let row = 0, y = 6; y < H * .92; row++, y += sz * .68) for (let x = (row % 2) * sz * .5 + 2; x < W; x += sz) { g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, sz * .62, -1.15, 1.15); g.stroke(); g.fillStyle = 'rgba(255,255,255,.35)'; g.beginPath(); g.arc(x - 1.5, y - 1, sz * .3, 0, 6.3); g.fill(); } }
+    for (let i = 0; i < 1400; i++) { const k = i & 1 ? 255 : 0; g.fillStyle = `rgba(${k},${k},${k},.06)`; g.fillRect(R() * W, R() * H, 2 + R() * 4, 1 + R() * 2); }
+    g.strokeStyle = 'rgba(0,0,0,.5)'; g.lineWidth = 2; g.beginPath(); g.moveTo(W * .2, H * .42); g.quadraticCurveTo(W * .5, H * .47, W * .97, H * .44); g.stroke();
+    const t = Gfx.normalTex(c, 2.4); t.flipY = false; return _snrm[id] = t;
+  }
   let _finTex = null;
   function finTex() {
     if (_finTex) return _finTex;
@@ -172,7 +184,7 @@ const Fish3D = (() => {
   function create(id) {
     const G = geoFor(id), L = G.L, grp = new THREE.Group(), ctl = { uT: { value: 0 }, uPh: { value: Math.random() * 6 }, uAmp: { value: .12 }, uSp: { value: 9 } };
     const skin = skinCache[id] || (skinCache[id] = paintSkin(id, L));
-    const bm = swimify(new THREE.MeshStandardMaterial({ map: skin, roughness: id === 'catfish' || id === 'loach' ? .35 : .38, metalness: .12 }), ctl);
+    const bm = swimify(new THREE.MeshStandardMaterial({ map: skin, normalMap: Gfx.at(1) ? skinNrm(id, L) : null, normalScale: new THREE.Vector2(.6, .6), roughness: .32, metalness: .12 }), ctl);   // 鳞片法线 + 湿滑的粗糙度：鱼身才有一格格反光
     grp.add(new THREE.Mesh(G.body, bm));
     const fm = swimify(new THREE.MeshStandardMaterial({ color: new THREE.Color(L.fin[0] / 255, L.fin[1] / 255, L.fin[2] / 255).convertSRGBToLinear(), map: finTex(), transparent: true, side: THREE.DoubleSide, roughness: .6, depthWrite: false, alphaTest: .03 }), ctl);
     for (const f of G.fins) grp.add(new THREE.Mesh(f, fm));

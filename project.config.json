@@ -51,12 +51,28 @@
   "packOptions": {
     "ignore": [
       {
-        "type": "folder",
-        "value": "assets"
+        "value": "assets",
+        "type": "folder"
       },
       {
-        "type": "folder",
-        "value": "design-proposals"
+        "value": "design-proposals",
+        "type": "folder"
+      },
+      {
+        "value": "database_export-.*\\.json$",
+        "type": "regexp"
+      },
+      {
+        "value": ".md",
+        "type": "suffix"
+      },
+      {
+        "value": "design",
+        "type": "folder"
+      },
+      {
+        "value": "docs",
+        "type": "folder"
       }
     ],
     "include": []

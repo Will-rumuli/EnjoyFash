@@ -13,24 +13,29 @@ const Art = (() => {
   const fishPath = (g, s) => { g.beginPath(); g.moveTo(-26 * s, 0); g.quadraticCurveTo(-6 * s, -23 * s, 16 * s, 0); g.quadraticCurveTo(-6 * s, 23 * s, -26 * s, 0); g.moveTo(14 * s, 0); g.lineTo(32 * s, -15 * s); g.quadraticCurveTo(26 * s, 0, 32 * s, 15 * s); g.closePath(); };
 
   const A = {
+    // 金币（2D 兜底）：亮金圆币 + 凸起 ￥ + 内圈滚珠
     coin(g) {
-      shadow(g, 64, 118, 40, 7);
-      g.beginPath(); g.arc(64, 62, 58, 0, 6.3); g.fillStyle = lg(g, 0, 4, 0, 120, [[0, '#fff0a0'], [.45, '#f7bb26'], [1, '#c4770a']]); g.fill(); g.lineWidth = 5; g.strokeStyle = '#a65f08'; g.stroke();
-      g.beginPath(); g.arc(64, 62, 45, 0, 6.3); g.fillStyle = lg(g, 0, 18, 0, 108, [[0, '#ffd957'], [1, '#eea019']]); g.fill(); g.lineWidth = 3; g.strokeStyle = 'rgba(255,244,180,.95)'; g.stroke();
-      for (let i = 0; i < 24; i++) { const a = i / 24 * 6.2832; g.beginPath(); g.moveTo(64 + Math.cos(a) * 51, 62 + Math.sin(a) * 51); g.lineTo(64 + Math.cos(a) * 55, 62 + Math.sin(a) * 55); g.strokeStyle = 'rgba(160,95,8,.5)'; g.lineWidth = 2; g.stroke(); }
-      g.save(); g.translate(62, 63); fishPath(g, .95); g.fillStyle = lg(g, 0, -22, 0, 22, [[0, '#fffbe0'], [1, '#ffe08a']]); g.fill(); g.lineWidth = 3; g.strokeStyle = '#b8710c'; g.lineJoin = 'round'; g.stroke(); g.beginPath(); g.arc(-14, -3, 3, 0, 6.3); g.fillStyle = '#7a4a06'; g.fill(); g.restore();
-      gloss(g, () => { g.beginPath(); g.arc(64, 62, 57, 0, 6.3); });
+      shadow(g, 64, 118, 42, 7);
+      g.beginPath(); g.arc(64, 62, 58, 0, 6.3); g.fillStyle = lg(g, 0, 4, 0, 120, [[0, '#fff8c8'], [.45, '#ffc42e'], [1, '#9a5606']]); g.fill(); g.lineWidth = 8; g.strokeStyle = '#6a3a02'; g.stroke();
+      g.beginPath(); g.arc(64, 62, 45, 0, 6.3); g.fillStyle = lg(g, 0, 18, 0, 108, [[0, '#ffe98e'], [1, '#f0a812']]); g.fill(); g.lineWidth = 3; g.strokeStyle = 'rgba(255,250,210,.9)'; g.stroke();
+      g.fillStyle = '#b97208'; for (let i = 0; i < 28; i++) { const a = i / 28 * 6.2832; g.beginPath(); g.arc(64 + Math.cos(a) * 50, 62 + Math.sin(a) * 50, 2.6, 0, 6.3); g.fill(); }
+      g.strokeStyle = '#8a4c04'; g.lineCap = 'round'; g.lineWidth = 8;
+      g.beginPath(); g.moveTo(64, 78); g.lineTo(64, 102); g.moveTo(44, 58); g.lineTo(64, 78); g.moveTo(84, 58); g.lineTo(64, 78); g.stroke();
+      g.beginPath(); g.moveTo(46, 84); g.lineTo(82, 84); g.moveTo(46, 94); g.lineTo(82, 94); g.stroke();
+      g.fillStyle = 'rgba(255,255,255,.62)'; g.beginPath(); g.ellipse(45, 32, 16, 8, -.6, 0, 6.3); g.fill();
     },
+    // 钻石（2D 兜底）：亮青 16 面宝石 + 金色腰圈
     gem(g) {
       shadow(g, 64, 120, 38, 6);
-      const T = [[34, 22], [94, 22]], G = [[8, 50], [120, 50]], P = [64, 120];
-      poly(g, [T[0], T[1], G[1], P, G[0]]); g.fillStyle = lg(g, 0, 20, 0, 120, [[0, '#a8f2ff'], [.5, '#34b4f5'], [1, '#1558c8']]); g.fill();
-      poly(g, [T[0], T[1], [82, 50], [46, 50]]); g.fillStyle = lg(g, 0, 22, 0, 50, [[0, '#f0fdff'], [1, '#8fe4ff']]); g.fill();
-      poly(g, [T[0], [46, 50], G[0]]); g.fillStyle = '#6fd6ff'; g.fill(); poly(g, [T[1], [82, 50], G[1]]); g.fillStyle = '#2f9be8'; g.fill();
-      poly(g, [G[0], [46, 50], P]); g.fillStyle = '#2d86e6'; g.fill(); poly(g, [[46, 50], [82, 50], P]); g.fillStyle = lg(g, 0, 50, 0, 120, [[0, '#3fb0f7'], [1, '#1a5fd0']]); g.fill(); poly(g, [[82, 50], G[1], P]); g.fillStyle = '#1b6ad8'; g.fill();
-      poly(g, [T[0], T[1], G[1], P, G[0]]); g.lineWidth = 4; g.lineJoin = 'round'; g.strokeStyle = '#0f4aa8'; g.stroke();
-      g.strokeStyle = 'rgba(255,255,255,.75)'; g.lineWidth = 2; g.beginPath(); g.moveTo(8, 50); g.lineTo(120, 50); g.moveTo(34, 22); g.lineTo(46, 50); g.moveTo(94, 22); g.lineTo(82, 50); g.stroke();
-      g.fillStyle = 'rgba(255,255,255,.9)'; g.beginPath(); g.moveTo(98, 8); g.lineTo(101, 17); g.lineTo(110, 20); g.lineTo(101, 23); g.lineTo(98, 32); g.lineTo(95, 23); g.lineTo(86, 20); g.lineTo(95, 17); g.closePath(); g.fill();
+      const T = [[34, 22], [94, 22]], G = [[10, 58], [118, 58]], P = [64, 120];
+      poly(g, [T[0], T[1], G[1], P, G[0]]); g.fillStyle = lg(g, 0, 22, 0, 120, [[0, '#c8fbff'], [.38, '#36c8ff'], [1, '#0a4fc0']]); g.fill();
+      poly(g, [T[0], T[1], [84, 58], [44, 58]]); g.fillStyle = lg(g, 0, 22, 0, 58, [[0, '#ffffff'], [1, '#a8f0ff']]); g.fill();
+      poly(g, [T[0], [44, 58], G[0]]); g.fillStyle = '#5fd8ff'; g.fill(); poly(g, [T[1], [84, 58], G[1]]); g.fillStyle = '#1f86e0'; g.fill();
+      poly(g, [G[0], [44, 58], P]); g.fillStyle = '#1a68d0'; g.fill(); poly(g, [[44, 58], [84, 58], P]); g.fillStyle = lg(g, 0, 58, 0, 120, [[0, '#63d4ff'], [1, '#0c3fb8']]); g.fill(); poly(g, [[84, 58], G[1], P]); g.fillStyle = '#0d4cb0'; g.fill();
+      poly(g, [T[0], T[1], G[1], P, G[0]]); g.lineWidth = 6; g.lineJoin = 'round'; g.strokeStyle = '#05296e'; g.stroke();
+      g.strokeStyle = '#f4c22e'; g.lineWidth = 7; g.beginPath(); g.moveTo(10, 58); g.lineTo(118, 58); g.stroke();
+      g.fillStyle = '#e8b02a'; for (const [x, y] of [[18, 66], [110, 66]]) { g.beginPath(); g.arc(x, y, 5, 0, 6.3); g.fill(); }
+      g.fillStyle = 'rgba(255,255,255,.95)'; g.beginPath(); g.moveTo(96, 8); g.lineTo(100, 20); g.lineTo(112, 24); g.lineTo(100, 28); g.lineTo(96, 40); g.lineTo(92, 28); g.lineTo(80, 24); g.lineTo(92, 20); g.closePath(); g.fill();
     },
     bolt(g) {
       shadow(g, 64, 121, 30, 6);
@@ -93,6 +98,14 @@ const Art = (() => {
       g.beginPath(); g.moveTo(24, 66); g.lineTo(32, 66); g.lineTo(30, 50); g.closePath(); g.fillStyle = o.c[1]; g.fill(); g.lineWidth = 2; g.strokeStyle = o.edge; g.stroke();
       g.beginPath(); g.arc(64, 14, 9, 0, 6.3); g.lineWidth = 6; g.strokeStyle = o.edge; g.stroke(); g.lineWidth = 3; g.strokeStyle = o.c[0]; g.stroke(); g.restore();
     },
+    // ---- feed: 一小把棕色颗粒 ----
+    feed(g) {
+      shadow(g, 64, 118, 44, 7);
+      g.beginPath(); g.ellipse(64, 108, 44, 14, 0, 0, 6.3); g.fillStyle = lg(g, 0, 96, 0, 122, [[0, '#8a5a2e'], [1, '#5a3416']]); g.fill();
+      for (const [x, y, r] of [[46, 80, 11], [72, 70, 12], [92, 90, 9], [58, 100, 8], [80, 100, 7], [104, 66, 7], [36, 62, 7]]) {
+        g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fillStyle = rg(g, x - r, y - r, 2, r * 2, [[0, '#e0b070'], [1, '#8a5a24']]); g.fill(); g.lineWidth = 2; g.strokeStyle = '#6a4214'; g.stroke();
+      }
+    },
     // ---- bait ----
     worm(g) {
       shadow(g, 64, 118, 44, 7); g.save();
@@ -140,6 +153,19 @@ const Art = (() => {
       g.save(); g.translate(64, 62); g.scale(.62, .62); g.translate(-64, -64); g.beginPath(); g.moveTo(74, 4); g.lineTo(24, 72); g.lineTo(54, 72); g.lineTo(40, 124); g.lineTo(104, 46); g.lineTo(70, 46); g.lineTo(92, 4); g.closePath(); g.fillStyle = '#fff'; g.fill(); g.lineWidth = 8; g.lineJoin = 'round'; g.strokeStyle = '#0f7a38'; g.stroke(); g.fill(); g.restore();
       g.fillStyle = '#ffd35a'; g.beginPath(); g.arc(100, 24, 15, 0, 6.3); g.fill(); g.lineWidth = 3; g.strokeStyle = '#b8860a'; g.stroke(); g.fillStyle = '#7a4a00'; g.fillRect(92, 22, 16, 4); g.fillRect(98, 16, 4, 16);
     },
+    rank(g) {
+      shadow(g, 64, 120, 42, 7);
+      g.beginPath(); g.moveTo(26, 18); g.lineTo(102, 18); g.quadraticCurveTo(102, 70, 64, 78); g.quadraticCurveTo(26, 70, 26, 18); g.closePath();
+      g.fillStyle = lg(g, 0, 18, 0, 78, [[0, '#fff3b0'], [.45, '#f4c22e'], [1, '#b87208']]); g.fill(); g.lineWidth = 5; g.lineJoin = 'round'; g.strokeStyle = '#7a4a04'; g.stroke();
+      g.beginPath(); g.arc(26, 34, 15, Math.PI * .5, Math.PI * 1.5); g.strokeStyle = '#d89a12'; g.lineWidth = 7; g.stroke();
+      g.beginPath(); g.arc(102, 34, 15, Math.PI * 1.5, Math.PI * .5); g.strokeStyle = '#d89a12'; g.lineWidth = 7; g.stroke();
+      g.save(); g.beginPath(); g.moveTo(26, 18); g.lineTo(102, 18); g.quadraticCurveTo(102, 70, 64, 78); g.quadraticCurveTo(26, 70, 26, 18); g.closePath(); g.clip();
+      g.fillStyle = 'rgba(255,255,255,.42)'; g.fillRect(38, 20, 13, 54); g.restore();
+      g.fillStyle = '#c98a10'; g.beginPath(); g.rect(55, 76, 18, 18); g.fill(); g.strokeStyle = '#7a4a04'; g.lineWidth = 3; g.stroke();
+      g.beginPath(); g.roundRect ? g.roundRect(32, 94, 64, 14, 5) : g.rect(32, 94, 64, 14); g.fillStyle = lg(g, 0, 94, 0, 108, [[0, '#ffe58a'], [1, '#c98a10']]); g.fill(); g.lineWidth = 3; g.strokeStyle = '#7a4a04'; g.stroke();
+      g.beginPath(); g.roundRect ? g.roundRect(24, 108, 80, 12, 5) : g.rect(24, 108, 80, 12); g.fillStyle = lg(g, 0, 108, 0, 120, [[0, '#e8b02a'], [1, '#9a5c06']]); g.fill(); g.stroke();
+      g.fillStyle = 'rgba(255,255,255,.6)'; g.beginPath(); g.ellipse(44, 30, 8, 14, -.5, 0, 6.3); g.fill();
+    },
     lockc(g) { g.beginPath(); g.rect(30, 56, 68, 54); g.fillStyle = lg(g, 0, 56, 0, 110, [[0, '#c6d4e0'], [1, '#7f93a6']]); g.fill(); g.lineWidth = 5; g.strokeStyle = '#4e6176'; g.lineJoin = 'round'; g.stroke(); g.beginPath(); g.arc(64, 56, 22, Math.PI, 0); g.lineWidth = 9; g.strokeStyle = '#8ea2b4'; g.stroke(); g.beginPath(); g.arc(64, 82, 8, 0, 6.3); g.fillStyle = '#42566a'; g.fill(); }
   };
   const ROD_STYLES = {
@@ -148,35 +174,26 @@ const Art = (() => {
     titan: { blank: ['#f4f8fc', '#8fa6bc'], edge: '#52687e', grip: ['#4aa8ff', '#1a5fb8'], reel: ['#ffe27a', '#c98a10'], guide: '#ffe27a' }
   };
   const HOOK_STYLES = { iron: { s: .9, edge: '#3a4652', c: ['#e8eef4', '#a8b6c4', '#6c7e90'] }, big: { s: 1.1, edge: '#1f4a86', c: ['#d8ecff', '#6fa6e0', '#3a6cb0'] }, gold: { s: 1.15, edge: '#8a5a06', c: ['#fff3b0', '#f4b92a', '#c07a08'] } };
-  const DRAW = { coin: A.coin, gem: A.gem, bolt: A.bolt, basket: A.basket, shop: A.shop, book: A.book, task: A.task, gear: A.gear, lock: A.lockc, worm: A.worm, sweet: A.sweet, secret: A.secret, energy: A.energy, hourglass: A.hourglass, refill: A.refill };
+  const DRAW = { coin: A.coin, gem: A.gem, bolt: A.bolt, basket: A.basket, shop: A.shop, book: A.book, task: A.task, rank: A.rank, gear: A.gear, lock: A.lockc, worm: A.worm, sweet: A.sweet, secret: A.secret, energy: A.energy, hourglass: A.hourglass, refill: A.refill, feed: A.feed };
   for (const k in ROD_STYLES) DRAW['rod_' + k] = g => A.rod(g, ROD_STYLES[k]);
   for (const k in HOOK_STYLES) DRAW['hook_' + k] = g => A.hook(g, HOOK_STYLES[k]);
-  const cache = {};
+  const cache = {}, vecCache = {};
   // every icon is slightly desaturated so the whole UI reads calm rather than candy-bright
   function soften(c) { try { const g = c.getContext('2d'), im = g.getImageData(0, 0, 128, 128), d = im.data; for (let i = 0; i < d.length; i += 4) { const l = .3 * d[i] + .59 * d[i + 1] + .11 * d[i + 2]; d[i] = (l + (d[i] - l) * .68) * .96; d[i + 1] = (l + (d[i + 1] - l) * .68) * .96; d[i + 2] = (l + (d[i + 2] - l) * .68) * .97; } g.putImageData(im, 0, 0); } catch (e) { } }
   // real 3D renders (items3d.js) win whenever a model exists; the vector drawings below are only a fallback
-  function get(name) { if (cache[name]) return cache[name]; if (typeof Items3D !== 'undefined' && Items3D.has(name)) { const t = Items3D.thumb(name, 192); if (t) return cache[name] = t; } const c = Platform.createCanvas(128, 128), g = c.getContext('2d'); (DRAW[name] || DRAW.coin)(g); soften(c); return cache[name] = c; }
+  // vec=true 强制用矢量图标（顶部体力胶囊等白底场景，3D 金属渲染会发白看不清）
+  function get(name, vec) {
+    if (vec) { if (vecCache[name]) return vecCache[name]; const c = Platform.createCanvas(128, 128), g = c.getContext('2d'); (DRAW[name] || DRAW.coin)(g); soften(c); return vecCache[name] = c; }
+    if (cache[name]) return cache[name]; if (typeof Items3D !== 'undefined' && Items3D.has(name)) { const t = Items3D.thumb(name, 192); if (t) return cache[name] = t; } const c = Platform.createCanvas(128, 128), g = c.getContext('2d'); (DRAW[name] || DRAW.coin)(g); soften(c); return cache[name] = c;
+  }
   // art key for a data object (rod/hook/bait/item)
   const keyFor = (kind, it) => kind === 'rod' ? 'rod_' + it.id : kind === 'hook' ? 'hook_' + it.id : it.id;
 
-  // ---- logo: emblem (leaping fish over waves inside a hooked ring) + two-tone heavy title ----
-  function logo(w = 560, h = 150, ss = 3) {
-    const c = Platform.createCanvas(Math.round(w * ss), Math.round(h * ss)), g = c.getContext('2d'), cx = 78, cy = h / 2;
-    g.scale(ss, ss);
-    g.save(); g.shadowColor = 'rgba(0,40,90,.45)'; g.shadowBlur = 14; g.shadowOffsetY = 6; g.beginPath(); g.arc(cx, cy, 62, 0, 6.3); g.fillStyle = lg(g, 0, cy - 62, 0, cy + 62, [[0, '#7fe0ff'], [1, '#1a78d8']]); g.fill(); g.restore();
-    g.lineWidth = 6; g.strokeStyle = '#fff'; g.beginPath(); g.arc(cx, cy, 60, 0, 6.3); g.stroke(); g.lineWidth = 2.5; g.strokeStyle = 'rgba(0,70,140,.5)'; g.beginPath(); g.arc(cx, cy, 53, 0, 6.3); g.stroke();
-    g.save(); g.beginPath(); g.arc(cx, cy, 52, 0, 6.3); g.clip(); g.fillStyle = lg(g, 0, cy - 52, 0, cy + 52, [[0, '#ffe9a8'], [.5, '#ffc66a'], [.52, '#46b8f0'], [1, '#146ad0']]); g.fillRect(cx - 52, cy - 52, 104, 104);
-    g.fillStyle = '#fff'; g.beginPath(); g.arc(cx + 22, cy - 28, 11, 0, 6.3); g.fill(); g.strokeStyle = 'rgba(255,255,255,.7)'; g.lineWidth = 3; for (let i = 0; i < 3; i++) { g.beginPath(); g.moveTo(cx - 52, cy + 8 + i * 13); for (let x = 0; x <= 104; x += 8) g.lineTo(cx - 52 + x, cy + 8 + i * 13 + Math.sin(x * .16 + i) * 3); g.stroke(); }
-    g.translate(cx - 2, cy - 4); g.rotate(-.5); const s = 1.55; g.beginPath(); g.moveTo(-26 * s, 0); g.quadraticCurveTo(-4 * s, -17 * s, 16 * s, 0); g.quadraticCurveTo(-4 * s, 17 * s, -26 * s, 0); g.moveTo(14 * s, 0); g.lineTo(32 * s, -14 * s); g.quadraticCurveTo(26 * s, 0, 32 * s, 14 * s); g.closePath(); g.fillStyle = lg(g, 0, -26, 0, 26, [[0, '#fff7e0'], [.5, '#ffd35a'], [1, '#f08a1e']]); g.fill(); g.lineWidth = 4; g.strokeStyle = '#fff'; g.lineJoin = 'round'; g.stroke(); g.beginPath(); g.arc(-18 * s * .6, -3, 3.4, 0, 6.3); g.fillStyle = '#123'; g.fill(); g.restore();
-    g.save(); g.lineCap = 'round'; g.strokeStyle = '#fff'; g.lineWidth = 6; g.beginPath(); g.moveTo(cx + 44, cy - 58); g.lineTo(cx + 44, cy + 36); g.arc(cx + 30, cy + 36, 14, 0, Math.PI * .95); g.stroke(); g.lineWidth = 2.6; g.strokeStyle = '#a8c4dc'; g.stroke(); g.restore();
-    const f = '800 78px "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif'; g.font = f; g.textBaseline = 'middle'; g.lineJoin = 'round'; const x0 = 158, y0 = cy + 2, w1 = g.measureText('摸会').width;
-    g.fillStyle = 'rgba(0,50,100,.35)'; g.fillText('摸会', x0, y0 + 6); g.fillText('鱼儿', x0 + w1, y0 + 6); g.lineWidth = 12; g.strokeStyle = '#0d5cb8'; g.strokeText('摸会', x0, y0); g.strokeText('鱼儿', x0 + w1, y0); g.lineWidth = 5; g.strokeStyle = '#ffffff'; g.strokeText('摸会', x0, y0); g.strokeText('鱼儿', x0 + w1, y0);
-    g.fillStyle = lg(g, 0, y0 - 36, 0, y0 + 36, [[0, '#ffffff'], [1, '#cfe9ff']]); g.fillText('摸会', x0, y0); g.fillStyle = lg(g, 0, y0 - 36, 0, y0 + 36, [[0, '#ffe98a'], [1, '#ff9a2a']]); g.fillText('鱼儿', x0 + w1, y0);
-    g.font = '700 17px "PingFang SC","Microsoft YaHei",sans-serif'; g.fillStyle = '#e6f6ff'; g.textAlign = 'left'; const sub = 'FRESHWATER ANGLING'; let xx = x0 + 4; for (const ch of sub) { g.fillText(ch, xx, cy + 54); xx += g.measureText(ch).width + 4.5; }
-    return c;
-  }
-  let _logo = null;
-  return { get, keyFor, logo: () => _logo || (_logo = logo()), ROD_STYLES, HOOK_STYLES };
+  // 写实 3D 插图（ill3d.js）：这里只做转发，模型与渲染都在 ill3d.js
+  const ill = n => (typeof Ill3D !== 'undefined' ? Ill3D.ill(n) : null);
+  const illWide = n => (typeof Ill3D !== 'undefined' ? Ill3D.illWide(n) : null);
+
+  return { get, keyFor, ROD_STYLES, HOOK_STYLES, ill, illWide };
 })();
 
 // 微信小游戏：模块作用域内声明不会自动全局，这里显式挂到 GameGlobal 供其他源文件按原有顺序访问

@@ -6,16 +6,24 @@
 //   'sell' {gold}  'gear' {id}  'cast' {}  'buy' {gold}      (Save.sell / Save.buy already emit 'sell' / 'buy' themselves)
 // Time-of-day buckets for tod: dawn [.2,.35) · day [.35,.65) · dusk [.65,.8) · night otherwise.
 // Quality → price: Quests.bonusFor(id, n, consume) returns the EXTRA gold for selling n fish of species id, assuming the best unsold
-//   catches go first (pool Save.d.rec[id].u = unsold counts of quality 1..3, filled by 'catch' events). Nothing calls it automatically;
-//   pass consume=true when the sale really happens so the pool shrinks. Extra gold = sum(price * (QMUL[q]-1)).
+//   catches go first (pool Save.d.rec[id].u = unsold counts of quality 1..3, filled by Quests.bankQuality when Save.addFish really puts
+//   the fish into the warehouse — never at catch time, so an abandoned run can't leave premium quota without matching stock).
+//   Nothing calls it automatically; pass consume=true when the sale really happens so the pool shrinks. Extra gold = sum(price * (QMUL[q]-1)).
 const Quests = (() => {
   const QNAMES = ['普通', '优品', '极品', '金鳞'], QCOL = ['#9db4c6', '#6cc7a2', '#a98fdc', '#e8b04c'], QMUL = [1, 1.25, 1.8, 3];
-  const GEARS = ['sonar', 'g_fish', 'g_wine', 'g_sweet', 'baro', 'glasses', 'line', 'net', 'energy'], INAME = { sonar: '探鱼器', g_fish: '腥香窝料', g_wine: '酒米窝料', g_sweet: '甜香窝料', baro: '气压计', glasses: '偏光镜', line: '强力线', net: '抄网', energy: '体力饮料' };
+  const GEARS = ['sonar', 'g_fish', 'g_wine', 'g_sweet', 'baro', 'glasses', 'line', 'net', 'energy'];
+  // 道具名直接取 Data 里的实物名（商城/仓库用的是同一份数据），避免任务奖励文案与实物名再次不一致
+  const INAME = {}; for (const g of Data.GEAR) INAME[g.id] = g.name; for (const it of Data.ITEMS) INAME[it.id] = it.name;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const dstr = () => { const t = new Date(); return t.getFullYear() + '-' + (t.getMonth() + 1) + '-' + t.getDate(); };
+  const DAILY_N = 5;   // 每日任务条数：genDaily 按它生成，Save.norm 用它校验坏档
+  const pad2 = n => (n < 10 ? '0' + n : '' + n);
+  const dstr = ts => Save.dayStr(ts);   // 本地自然日字符串（单一口径在 Save）
+  // 兼容旧格式（2026-12-8）与坏值，统一成补零后的日期串，便于跨天比较
+  const dayOf = s => { const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(s || '').trim()); return m ? m[1] + '-' + pad2(+m[2]) + '-' + pad2(+m[3]) : ''; };
   const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
   const rng = seed => { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
-  const tb = tod => tod < .3 ? 0 : tod < .7 ? 1 : 2;
+  // 与文件头的时段定义保持一致：清晨 [.2,.35) / 白天 [.35,.65) / 傍晚 [.65,.8) / 夜晚其余
+  const tb = tod => tod < .2 ? 3 : tod < .35 ? 0 : tod < .65 ? 1 : tod < .8 ? 2 : 3;
   const TBN = ['清晨', '白天', '傍晚', '夜晚'];
 
   function st() { const d = Save.d, q = d.q || (d.q = {}); if (!q.c) q.c = {}; if (!q.scn) q.scn = {}; if (!q.wxs) q.wxs = {}; if (!q.tods) q.tods = {}; if (!q.ach) q.ach = {}; if (!q.grow) q.grow = {}; if (!q.coll) q.coll = {}; if (!d.rec) d.rec = {}; return q; }
@@ -24,13 +32,22 @@ const Quests = (() => {
   // ---------- quality ----------
   function rollQuality(sp, kg, q, king) {
     const lo = sp && sp.kg ? sp.kg[0] : 0, hi = sp && sp.kg ? sp.kg[1] : 1, pos = hi > lo ? clamp((kg - lo) / (hi - lo), 0, 1) : .5;
-    const b = pos * .1 + (q === 'perfect' ? .1 : q === 'good' ? .03 : 0) + Math.random() * .02, p3 = .01 + b * .08, p2 = .07 + b * .35, p1 = .22 + b * .3, r = Math.random();
+    const b = pos * .1 + (q === 'perfect' ? .1 : q === 'good' ? .03 : 0) + Math.random() * .02, p3 = .02 + b * .05, p2 = .07 + b * .3, p1 = .22 + b * .3, r = Math.random();
     let k = r < p3 ? 3 : r < p3 + p2 ? 2 : r < p3 + p2 + p1 ? 1 : 0; if (king && k < 2) k = 2; return k;
   }
   function bonusFor(id, n, consume) {
     const rec = Save.d.rec && Save.d.rec[id], sp = Data.byId[id]; if (!rec || !rec.u || !sp) return 0; let left = n === undefined ? 1e9 : n, g = 0;
     for (let k = 3; k >= 1 && left > 0; k--) { const t = Math.min(left, rec.u[k - 1] || 0); if (t > 0) { g += Math.round(t * sp.price * (QMUL[k] - 1)); left -= t; if (consume) rec.u[k - 1] -= t; } }
-    if (consume && g) Save.commit(); return g;
+    return g;
+  }
+
+  // 品质溢价额度入账：只由 Save.addFish 调用（鱼真正进仓库的那一刻），与库存严格绑定、不会重复入账
+  function bankQuality(id, ql, n) {
+    const d = Save.d, k = clamp(ql | 0, 0, 3), c = Math.max(1, Math.floor(Number(n)) || 1);
+    if (!id || k < 1) return;
+    const r = d.rec[id] || (d.rec[id] = { best: 0, n: [0, 0, 0, 0] });
+    if (!r.u) r.u = [0, 0, 0];
+    r.u[k - 1] += c;
   }
 
   // ---------- daily quests ----------
@@ -52,31 +69,51 @@ const Quests = (() => {
     { k: 'king', w: 1, lv: 3, n: [1, 1], txt: () => '钓到一条鱼王', on: (t, p) => t === 'catch' && p.king ? 1 : 0 }];
   const tplOf = k => { for (const t of TPL) if (t.k === k) return t; return TPL[0]; };
   function genDaily(day) {
-    const r = rng(hash('mhye' + day)), pool = TPL.slice(), out = [], fishPool = Data.FISH.filter(f => f.rarity <= 1);
-    for (let i = 0; i < 5; i++) {
+    const r = rng(hash('mhye' + day)), pool = TPL.slice(), out = [], fishPool = Data.FISH.filter(f => f.rarity <= 1 && !f.excl);
+    for (let i = 0; i < DAILY_N; i++) {
       let tot = 0; for (const t of pool) tot += t.w; let x = r() * tot, j = 0; for (; j < pool.length - 1; j++) { x -= pool[j].w; if (x < 0) break; } const t = pool.splice(j, 1)[0];
       let tgt = t.n[0] + Math.floor(r() * (t.n[1] - t.n[0] + 1)); if (t.step) tgt = Math.round((t.n[0] + r() * (t.n[1] - t.n[0])) / t.step) * t.step;
       const q = { k: t.k, tgt, prog: 0, claimed: false }; if (t.k === 'fish' && fishPool.length) q.fish = fishPool[Math.floor(r() * fishPool.length)].id;
-      const base = [120, 260, 520][t.lv - 1]; q.r = R(Math.round(base * (.85 + r() * .4) / 10) * 10, t.lv * 2 + (t.lv > 2 ? 2 : 0), t.lv >= 2 || r() < .5 ? GEARS[Math.floor(r() * GEARS.length)] : '', 1); out.push(q);
+      const base = [120, 260, 520][t.lv - 1], it = t.lv >= 2 && r() < .45 ? 'feed' : (t.lv >= 2 || r() < .5 ? GEARS[Math.floor(r() * GEARS.length)] : '');
+      q.r = R(Math.round(base * (.85 + r() * .4) / 10) * 10, t.lv * 2 + (t.lv > 2 ? 2 : 0), it, it === 'feed' ? 2 + Math.floor(r() * 3) : 1); out.push(q);
     }
     return out;
   }
-  function ensure() { const q = st(), day = dstr(); if (q.day !== day || !q.daily) { q.day = day; q.daily = genDaily(day); q.chest = false; Save.commit(); } return q; }
+  // 换日重置：按本地自然日判断是否跨天；另加最小间隔保护（本机时间未回拨、且距上次重置 ≥ 4 小时），
+  // 防止来回改系统日期或卡零点反复刷任务/宝箱。条数不对的坏档（如 daily: []）一律重生成。
+  const MIN_GAP = 4 * 3600 * 1000;
+  function ensure() {
+    const q = st(), day = dstr(), now = Date.now();
+    if (q.dayTs === undefined) q.dayTs = 0;
+    if (!Array.isArray(q.daily) || q.daily.length !== DAILY_N) { q.day = day; q.dayTs = now; q.daily = genDaily(day); q.chest = false; Save.commit(); return q; }
+    // 老存档没有日期串（或旧格式 2026-12-8）：用 dayTs 推算/归一一次，避免当天进度被白白重置
+    const cur = dayOf(q.day) || (q.dayTs ? dstr(q.dayTs) : day);
+    if (cur !== day && now >= q.dayTs && now - q.dayTs >= MIN_GAP) {
+      q.day = day; q.dayTs = now; q.daily = genDaily(day); q.chest = false; Save.commit();
+    }
+    return q;
+  }
   const CHEST = R(600, 12, 'energy', 1);
 
   // ---------- 新手七天签到：每天限领一次，领满 7 天结束 ----------
   const SIGN = [R(120, 2), R(150, 2), R(200, 3), R(240, 3), R(300, 4), R(400, 5), R(600, 8, 'energy', 1)];
-  function signState() { const d = Save.d; if (!d.sign || typeof d.sign.n !== 'number') d.sign = { n: 0, last: '' }; return d.sign; }
+  function signState() { const d = Save.d; if (!d.sign || typeof d.sign.n !== 'number') d.sign = { n: 0, last: '', ts: 0 }; if (typeof d.sign.ts !== 'number') d.sign.ts = 0; return d.sign; }
+  // 同一设备 20 小时内只能签到一次；时间回拨时直接视为已签，防止反复领取
+  function signUsed() {
+    const s = signState(), now = Date.now();
+    if (!s.ts) return dayOf(s.last) === dstr();
+    return now < s.ts || now - s.ts < 20 * 3600 * 1000;
+  }
   function signList() {
-    const s = signState(), used = s.last === dstr(), all = s.n >= SIGN.length;
+    const s = signState(), used = signUsed(), all = s.n >= SIGN.length;
     return SIGN.map((r, i) => ({ day: i + 1, rew: r, done: i < s.n, can: !all && i === s.n && !used, wait: i === s.n && used }));
   }
-  function claimSign() { const s = signState(), today = dstr(); if (s.n >= SIGN.length || s.last === today) return false; const r = SIGN[s.n]; s.n++; s.last = today; give(r); return true; }
+  function claimSign() { const s = signState(); if (s.n >= SIGN.length || signUsed()) return false; const r = SIGN[s.n]; s.n++; s.last = dstr(); s.ts = Date.now(); give(r); return true; }
   // 七日签满后转为每日签到：每天一次小额金币
   const SIGN_DAILY = R(50, 0);
   const signDone = () => signState().n >= SIGN.length;
-  const dailySignReady = () => { const s = signState(); return s.n >= SIGN.length && s.last !== dstr(); };
-  function claimDailySign() { if (!dailySignReady()) return false; signState().last = dstr(); give(SIGN_DAILY); return true; }
+  const dailySignReady = () => { const s = signState(); return s.n >= SIGN.length && !signUsed(); };
+  function claimDailySign() { if (!dailySignReady()) return false; const s = signState(); s.last = dstr(); s.ts = Date.now(); give(SIGN_DAILY); return true; }
   const signReady = () => signDone() ? dailySignReady() : signList().some(x => x.can);
 
   // ---------- achievements ----------
@@ -98,17 +135,21 @@ const Quests = (() => {
     { id: 'gear', name: '装备达人', tiers: [20, 100], desc: n => `使用钓具 ${n} 次`, val: () => cnt('gear'), rew: [R(300, 4, 'g_wine', 2), R(1500, 15, 'baro', 2)] },
     { id: 'runs', name: '常驻河边', tiers: [5, 30], desc: n => `完成 ${n} 局垂钓`, val: () => cnt('runsB'), rew: [R(300, 4, 'energy', 1), R(2000, 18, 'energy', 3)] },
     { id: 'mine', name: '摸鱼达人', tiers: [5, 30], desc: n => `完成 ${n} 局摸鱼`, val: () => cnt('runsA'), rew: [R(300, 4, 'energy', 1), R(2000, 18, 'energy', 3)] },
+    { id: 'endless', name: '暗河闯关', tiers: [3, 10, 25], desc: n => `无尽摸鱼闯到第 ${n} 关`, val: () => Save.d.bestLv || 0, rew: [R(400, 4, 'energy', 1), R(1500, 12, 'sonar', 1), R(4000, 30, 'net', 2)] },
     { id: 'big', name: '大家伙', tiers: [10, 20], desc: n => `钓到单条重达 ${n} kg 的鱼`, val: () => Math.floor(cnt('maxkg')), rew: [R(600, 6, 'net', 1), R(2500, 20, 'line', 2)] }];
 
   function achList() {
     const q = st(); return ACH.map(a => { const done = q.ach[a.id] || 0, all = done >= a.tiers.length, ti = Math.min(done, a.tiers.length - 1), tgt = a.tiers[ti], v = a.val();
       return { id: a.id, name: a.name + (a.tiers.length > 1 ? ' ' + ['Ⅰ', 'Ⅱ', 'Ⅲ'][ti] : ''), desc: a.desc(tgt), tier: ti, tiers: a.tiers.length, tgt, v: Math.min(v, tgt), done: all, can: !all && v >= tgt, rew: a.rew[ti] }; });
   }
-  function give(r) { const d = Save.d; if (r.coins) d.coins += r.coins; if (r.gems) d.gems += r.gems; if (r.item && r.n) d.items[r.item] = (d.items[r.item] || 0) + r.n; Save.commit(); }
+  let pendT = 0, pendN = 0;
+  // 领奖属于关键节点：奖励入账后立即落盘，不能只等节流定时器
+  function give(r) { const d = Save.d; if (r.coins) d.coins += r.coins; if (r.gems) d.gems += r.gems; if (r.item && r.n) d.items[r.item] = (d.items[r.item] || 0) + r.n; pendT = 0; Save.commit(); Save.flushNow(); }
   const rewText = r => [r.coins ? r.coins + '金币' : '', r.gems ? r.gems + '钻石' : '', r.item ? (INAME[r.item] || r.item) + '×' + r.n : ''].filter(x => x).join(' ');
   function claimAch(id) { const a = achList().find(x => x.id === id); if (!a || !a.can) return false; st().ach[id] = a.tier + 1; give(a.rew); return true; }
   function claimDaily(i) { const q = ensure(), t = q.daily[i]; if (!t || t.claimed || t.prog < t.tgt) return false; t.claimed = true; give(t.r); return true; }
-  const chestReady = () => { const q = ensure(); return !q.chest && q.daily.every(t => t.claimed); };
+  // 空数组的 every() 恒为 true，坏档会被直接领走全勤宝箱：非数组/空数组一律视为未达成
+  const chestReady = () => { const q = ensure(); if (q.chest || !Array.isArray(q.daily) || !q.daily.length) return false; return q.daily.every(t => !!t && !!t.claimed); };
   function claimChest() { if (!chestReady()) return false; st().chest = true; give(CHEST); return true; }
   // ---------- growth tasks: long-term level / catch milestones ----------
   const GROW = [
@@ -123,16 +164,24 @@ const Quests = (() => {
     { id: 'g_perfect100', name: '提竿大师', tgt: 100, val: () => cnt('perfect'), desc: t => `累计完美提竿 ${t} 次`, rew: R(1600, 10, 'line', 2) },
     { id: 'g_king5', name: '鱼王猎手', tgt: 5, val: () => cnt('kings'), desc: t => `累计钓到 ${t} 条鱼王`, rew: R(2400, 15, 'sonar', 1) },
     { id: 'g_seen20', name: '见多识广', tgt: 20, val: () => nkeys(Save.d.seen || {}), desc: t => `图鉴累计收集 ${t} 种鱼`, rew: R(1400, 8, 'g_sweet', 2) },
-    { id: 'g_run50', name: '风雨无阻', tgt: 50, val: () => cnt('runsB'), desc: t => `完成 ${t} 局垂钓`, rew: R(2600, 14, 'energy', 2) }];
+    { id: 'g_run50', name: '风雨无阻', tgt: 50, val: () => cnt('runsB'), desc: t => `完成 ${t} 局垂钓`, rew: R(2600, 14, 'energy', 2) },
+    { id: 'g_endless8', name: '渐入深水', tgt: 8, val: () => Save.d.bestLv || 0, desc: t => `无尽摸鱼闯到第 ${t} 关`, rew: R(1200, 8, 'g_fish', 2) },
+    { id: 'g_endless20', name: '暗河之主', tgt: 20, val: () => Save.d.bestLv || 0, desc: t => `无尽摸鱼闯到第 ${t} 关`, rew: R(3000, 18, 'line', 2) }];
   const C_REW = { lake: R(500, 4, 'g_fish', 2), stream: R(900, 6, 'g_wine', 2), marsh: R(1400, 9, 'g_sweet', 2), reservoir: R(2200, 14, 'sonar', 1) };
   const scSeen = sid => { const sc = Data.byScene[sid]; let n = 0; for (const id in sc.fish) if (Save.d.seen[id]) n++; return n; };
   // ---------- collection tasks: per fishing ground species ----------
-  const COLL = Data.SCENES.map(s => { const tgt = Object.keys(s.fish).length; return { id: 'c_' + s.id, name: s.name, tgt, val: () => scSeen(s.id), desc: t => `在${s.name}收集 ${t} 种鱼`, rew: C_REW[s.id] || R(500, 4) }; });
+  // 允许跳过 1 种极稀有鱼（如静水湖 1/85 的锦鲤），避免收藏任务变成纯运气长跑
+  const COLL = Data.SCENES.map(s => { const tgt = Math.max(1, Object.keys(s.fish).length - 1); return { id: 'c_' + s.id, name: s.name, tgt, val: () => scSeen(s.id), desc: t => `在${s.name}收集 ${t} 种鱼`, rew: C_REW[s.id] || R(500, 4) }; });
   const taskList = (arr, claimed) => arr.map(g => { const done = !!claimed[g.id], v = g.val(); return { id: g.id, name: g.name, desc: g.desc(g.tgt), v: Math.min(v, g.tgt), tgt: g.tgt, can: !done && v >= g.tgt, done, rew: g.rew }; });
   const growList = () => taskList(GROW, st().grow), collList = () => taskList(COLL, st().coll);
   function claimGrow(id) { const a = growList().find(x => x.id === id); if (!a || !a.can) return false; st().grow[id] = 1; give(a.rew); return true; }
   function claimColl(id) { const a = collList().find(x => x.id === id); if (!a || !a.can) return false; st().coll[id] = 1; give(a.rew); return true; }
-  function pending() { const q = ensure(); let n = 0; for (const t of q.daily) if (!t.claimed && t.prog >= t.tgt) n++; if (chestReady()) n++; for (const a of achList()) if (a.can) n++; for (const a of growList()) if (a.can) n++; for (const a of collList()) if (a.can) n++; if (signReady()) n++; return n; }
+  // 菜单每帧都会问一次红点数量，做 400ms 缓存，避免每帧重建全部任务列表
+  function pending() {
+    const now = Date.now(); if (pendT && now - pendT < 400) return pendN;
+    const q = ensure(); let n = 0; for (const t of q.daily) if (!t.claimed && t.prog >= t.tgt) n++; if (chestReady()) n++; for (const a of achList()) if (a.can) n++; for (const a of growList()) if (a.can) n++; for (const a of collList()) if (a.can) n++; if (signReady()) n++;
+    pendT = now; pendN = n; return n;
+  }
   const dailyText = t => tplOf(t.k).txt(t);
 
   // ---------- event sink ----------
@@ -142,15 +191,18 @@ const Quests = (() => {
       c.catch = (c.catch || 0) + 1; const ql = clamp(p.quality | 0, 0, 3), kg = +p.kg || 0;
       if (p.q === 'perfect') c.perfect = (c.perfect || 0) + 1; if (p.king) c.kings = (c.kings || 0) + 1; if (ql >= 2) c.hq2 = (c.hq2 || 0) + 1; if (ql >= 3) c.hq3 = (c.hq3 || 0) + 1; if (kg > (c.maxkg || 0)) c.maxkg = kg;
       if (p.scene) q.scn[p.scene] = 1; if (p.wx) q.wxs[p.wx] = 1; if (p.tod !== undefined) q.tods[tb(p.tod)] = 1;
-      if (p.id) { const r = d.rec[p.id] || (d.rec[p.id] = { best: 0, n: [0, 0, 0, 0] }); if (!r.n) r.n = [0, 0, 0, 0]; if (!r.u) r.u = [0, 0, 0]; if (kg > r.best) r.best = +kg.toFixed(2); r.n[ql]++; if (ql > 0) r.u[ql - 1]++; }
+      // 总渔获口径统一为“捕获时累加”：d.caught（排行榜按鱼种汇总）与 c.catch（成就）在这里同步 +1，
+      // 品质溢价额度 rec.u 不在这里入账（见 bankQuality：只有鱼真正入库才记）
+      if (p.id) { const r = d.rec[p.id] || (d.rec[p.id] = { best: 0, n: [0, 0, 0, 0] }); if (!r.n) r.n = [0, 0, 0, 0]; if (!r.u) r.u = [0, 0, 0]; if (kg > r.best) r.best = +kg.toFixed(2); r.n[ql]++; d.caught[p.id] = (d.caught[p.id] || 0) + 1; }
     } else if (type === 'run') {
       c.runs = (c.runs || 0) + 1; const m = p.mode === 'A' ? 'runsA' : 'runsB'; c[m] = (c[m] || 0) + 1; if (p.scene) q.scn[p.scene] = 1; if (p.title === '爆护') c.baohu = (c.baohu || 0) + 1; if (p.title === '屠龙勇士') c.dragon = (c.dragon || 0) + 1;
     } else if (type === 'sell') c.sold = (c.sold || 0) + (+p.gold || 0);
     else if (type === 'gear') c.gear = (c.gear || 0) + 1; else if (type === 'cast') c.cast = (c.cast || 0) + 1; else if (type === 'buy') c.buy = (c.buy || 0) + (+p.gold || 0);
     for (const t of q.daily) if (!t.claimed && t.prog < t.tgt) { const a = tplOf(t.k).on(type, p, t); if (a) t.prog = Math.min(t.tgt, t.prog + a); }
-    Save.commit();
+    pendT = 0; Save.commit();
+    if (type === 'run') Save.flushNow();   // 结算属于关键节点：立即落盘，不等节流定时器
   }
-  return { QNAMES, QCOL, QMUL, GEARS, INAME, CHEST, event, rollQuality, bonusFor, daily: () => ensure().daily, dailyText, claimDaily, chestReady, claimChest, chestClaimed: () => ensure().chest, achList, claimAch, growList, collList, claimGrow, claimColl, signList, claimSign, signDone, signReady, SIGN_DAILY, dailySignReady, claimDailySign, pending, rewText, give, TBN };
+  return { QNAMES, QCOL, QMUL, GEARS, INAME, CHEST, DAILY_N, event, rollQuality, bonusFor, bankQuality, daily: () => ensure().daily, dailyText, claimDaily, chestReady, claimChest, chestClaimed: () => ensure().chest, achList, claimAch, growList, collList, claimGrow, claimColl, signList, claimSign, signDone, signReady, SIGN_DAILY, dailySignReady, claimDailySign, pending, rewText, give, TBN };
 })();
 
 // 微信小游戏：模块作用域内声明不会自动全局，这里显式挂到 GameGlobal 供其他源文件按原有顺序访问

@@ -4,15 +4,6 @@ const Sfx = (() => {
   const S = PG.Synth, SR = S.SR, TAU = Math.PI * 2, sm = PG.sm, nz = S.nz;
   const hz = m => 440 * Math.pow(2, (m - 69) / 12);
   const env = (t, a, r) => Math.min(1, t / a) * Math.exp(-t * r);
-  function ksPluck(buf, t0, f, dur, gain) {   // Karplus-Strong string added into buf
-    const N = Math.max(2, Math.round(SR / f)), line = new Float32Array(N); for (let i = 0; i < N; i++) line[i] = nz();
-    let p = 0, prev = 0; const i0 = Math.round(t0 * SR), n = Math.min(buf.length - i0, Math.round(dur * SR));
-    for (let i = 0; i < n; i++) { const a = line[p], b = line[(p + 1) % N]; const v = (a + b) * .5 * .997; line[p] = v; p = (p + 1) % N; const o = a - prev * .3; prev = a; buf[(i0 + i) % buf.length] += o * gain * (1 - Math.pow(i / n, 3)); }
-  }
-  function pad(buf, t0, notes, dur, gain) {
-    const i0 = Math.round(t0 * SR), n = Math.round(dur * SR);
-    for (const m of notes) { const f = hz(m); for (let i = 0; i < n; i++) { const t = i / SR, e = sm(0, .5, t) * (1 - sm(dur - .7, dur, t)); buf[(i0 + i) % buf.length] += (Math.sin(TAU * f * t) + .35 * Math.sin(TAU * f * 2.003 * t + 1)) * gain * e; } }
-  }
   const sounds = {
     // 金币：闷一点的金属轻碰，两声，不刺耳
     coin() { const bp = S.bq('bp', 1100, 2.2); return S.buf(.34, t => { const a = Math.sin(TAU * 880 * t) * env(t, .002, 22); const u = t - .09, b = u > 0 ? Math.sin(TAU * 1180 * u) * env(u, .002, 20) : 0; return (a + b) * .42 + bp.p(nz()) * env(t, .002, 30) * .12; }); },
@@ -49,8 +40,16 @@ const Sfx = (() => {
     whoosh() { const lp = S.bq('lp', 1200, .8); return S.buf(.4, t => lp.p(nz()) * Math.sin(Math.PI * t / .4) * .55); },
     thunder() { const lp = S.bq('lp', 220, .7); return S.norm(S.buf(3.5, t => lp.p(nz()) * (1 + 2 * Math.abs(Math.sin(t * 6))) * env(t, .05, .9)), .8); },
     tick() { return S.buf(.06, t => Math.sin(TAU * 620 * t) * env(t, .002, 70) * .38); },
-    ambWater() { const lp = S.bq('lp', 700, .7), lp2 = S.bq('lp', 2200, .8), n = 12 * SR, a = S.buf(14, (t) => lp.p(nz()) * (.55 + .45 * Math.sin(TAU * 7 * t / 12)) + lp2.p(nz()) * .25 * (.5 + .5 * Math.sin(TAU * 14 * t / 12 + 1)));
-      return S.norm(loopify(a, n, Math.floor(SR * 1.8)), .5); },
+    // UI：短促的木质轻点 / 收回（走 ui 总线，不进混响）
+    uiTap() { return S.buf(.09, t => (Math.sin(TAU * 1250 * t) + .4 * Math.sin(TAU * 2500 * t)) * env(t, .001, 55) * .3); },
+    uiBack() { return S.buf(.12, t => Math.sin(TAU * (820 - 2400 * t)) * env(t, .002, 40) * .28); },
+    // 抛竿：竿身破风 + 出线的嘶嘶声
+    cast() { const lp = S.bq('lp', 1600, .8), bp = S.bq('bp', 3200, 2.2); return S.buf(.5, t => lp.p(nz()) * Math.pow(Math.max(0, Math.sin(Math.PI * Math.min(1, t / .34))), 1.6) * .5 + bp.p(nz()) * sm(0, .08, t) * Math.exp(-t * 5) * .22); },
+    lineWhir() { const bp = S.bq('bp', 4200, 3.5); return S.buf(.7, t => bp.p(nz()) * sm(0, .05, t) * (1 - sm(.4, .7, t)) * (.7 + .3 * Math.sin(t * 90)) * .2); },
+    // 断线：一声绷紧的「啪」+ 弦振
+    lineSnap() { const hp = S.bq('hp', 2500, .7); let ph = 0; return S.buf(.4, t => { ph += TAU * (300 - 220 * t) / SR; return hp.p(nz()) * env(t, .001, 60) * .5 + Math.sin(ph) * env(t, .002, 14) * .35; }); },
+    stepWood() { const lp = S.bq('lp', 700, .8); return S.buf(.14, t => lp.p(nz()) * env(t, .002, 45) * .5 + Math.sin(TAU * 180 * t) * env(t, .002, 30) * .3); },
+    stepGravel() { const bp = S.bq('bp', 2600, 1.2); return S.buf(.18, t => bp.p(nz()) * env(t, .004, 28) * (.6 + .4 * Math.sin(t * 400)) * .4); },
     ambRain() { const hp = S.bq('hp', 1800, .6), lp = S.bq('lp', 9000, .6), n = 8 * SR, a = S.buf(9.5, () => lp.p(hp.p(nz())) * .55), R = PG.rng(2);
       for (let k = 0; k < 950; k++) { const t0 = Math.floor(R() * a.length), f = 2400 + R() * 4200, g = .25 + R() * .6, bp = S.bq('bp', f, 6); for (let i = 0; i < SR * .012 && t0 + i < a.length; i++) a[t0 + i] += bp.p(i === 0 ? 1 : 0) * g * 3 * Math.exp(-i / (SR * .004)); }   // individual drops on leaves / water
       const lo = S.bq('lp', 260, .7); for (let i = 0; i < a.length; i++) a[i] += lo.p(nz()) * .25; return S.norm(loopify(a, n, Math.floor(SR * 1.2)), .5); },
@@ -69,17 +68,7 @@ const Sfx = (() => {
       return S.norm(S.buf(1.8, t => { let o = 0; for (const [t0, d, f0, f1] of notes) { if (t < t0 || t > t0 + d) continue; const u = (t - t0) / d, f = (f0 + (f1 - f0) * u) * (1 + .035 * Math.sin(t * 60)); ph += TAU * f / SR; const e = Math.pow(Math.sin(Math.PI * Math.min(1, u * 1.02)), .55); o += (Math.sin(ph) + .55 * Math.sin(2 * ph) + .3 * Math.sin(3 * ph) + .12 * Math.sin(5 * ph) + nz() * .22) * e; } return bp.p(o) * .8 + bp2.p(o) * .45; }), .55); },
     wave(sec = 5) { const lp = S.bq('lp', 1300, .7), hp = S.bq('hp', 700, .7); return S.norm(S.buf(sec, t => { const u = t / sec, sw = Math.pow(Math.sin(Math.PI * Math.min(1, u)), 2.4) * (.6 + .4 * Math.sin(t * 2.6 + 1)), x = nz(); return lp.p(x) * sw + hp.p(x) * Math.pow(sw, 3) * .55; }), .6); },
     // a single small-bird call: 2-4 short rising/falling notes, picked per play via args seed
-    chirp(seed) { const R = PG.rng(Math.floor((seed || 1) * 977)), n = 2 + Math.floor(R() * 3), f0 = 2600 + R() * 1600, b = new Float32Array(Math.floor(SR * (.18 * n + .15))); for (let j = 0; j < n; j++) { let ph = 0; const ts = j * (.15 + R() * .05), up = R() < .5 ? 1 : -1; for (let i = 0; i < SR * .09; i++) { const t = i / SR; ph += TAU * (f0 + up * 900 * t / .09 + 220 * Math.sin(t * 90)) / SR; const k = Math.floor(ts * SR) + i; if (k < b.length) b[k] += Math.sin(ph) * Math.sin(Math.PI * t / .09) * .22; } } return b; },
-    birds() { const b = new Float32Array(SR * 6), R = PG.rng(5); for (let k = 0; k < 9; k++) { const t0 = R() * 5, f0 = 2200 + R() * 1800, n = 3 + Math.floor(R() * 4); for (let j = 0; j < n; j++) { let ph = 0; const ts = t0 + j * .11; for (let i = 0; i < SR * .08; i++) { const t = i / SR; ph += TAU * (f0 + 900 * Math.sin(t * 60 + k)) / SR; b[Math.floor(ts * SR) + i] += Math.sin(ph) * Math.sin(Math.PI * t / .08) * .25; } } } return b; },
-    bgm() {   // 8 bars of C - Am - F - G on a C major pentatonic melody, 88 bpm
-      const beat = 60 / 88, bars = 8, dur = beat * 4 * bars, b = new Float32Array(Math.round(dur * SR)), R = PG.rng(21);
-      const chords = [[48, 55, 64], [45, 52, 60], [41, 48, 57], [43, 50, 59]], roots = [36, 33, 29, 31], pent = [60, 62, 64, 67, 69, 72, 74, 76];
-      for (let bar = 0; bar < bars; bar++) { const c = bar % 4, t0 = bar * beat * 4; pad(b, t0, chords[c], beat * 4 + .3, .05);
-        ksPluck(b, t0, hz(roots[c]), beat * 2, .5); ksPluck(b, t0 + beat * 2, hz(roots[c]), beat * 2, .4);
-        let idx = 2 + Math.floor(R() * 3); for (let s = 0; s < 8; s++) { if (R() < .22) continue; idx = Math.max(0, Math.min(pent.length - 1, idx + [-2, -1, 0, 1, 1, 2][Math.floor(R() * 6)])); ksPluck(b, t0 + s * beat / 2, hz(pent[idx]), beat * 1.5, .42); }
-        for (let s = 0; s < 8; s++) { const i0 = Math.round((t0 + s * beat / 2 + (s % 2 ? 0 : 0)) * SR); const hp = S.bq('lp', 3000, .7); for (let i = 0; i < SR * .03; i++) b[(i0 + i) % b.length] += hp.p(nz()) * Math.exp(-i / (SR * .01)) * (s % 2 ? .024 : .012); } }
-      return S.norm(b, .55);
-    }
+    chirp(seed) { const R = PG.rng(Math.floor((seed || 1) * 977)), n = 2 + Math.floor(R() * 3), f0 = 2600 + R() * 1600, b = new Float32Array(Math.floor(SR * (.18 * n + .15))); for (let j = 0; j < n; j++) { let ph = 0; const ts = j * (.15 + R() * .05), up = R() < .5 ? 1 : -1; for (let i = 0; i < SR * .09; i++) { const t = i / SR; ph += TAU * (f0 + up * 900 * t / .09 + 220 * Math.sin(t * 90)) / SR; const k = Math.floor(ts * SR) + i; if (k < b.length) b[k] += Math.sin(ph) * Math.sin(Math.PI * t / .09) * .22; } } return b; }
   };
   // 循环接缝处理：多合成的 x 个样本本来是“循环之后的续音”，把它交叉淡化进开头。
   // 这样 out[n-1]=a[n-1] 与 out[0]≈a[n] 是原始波形里相邻的样本，回到 0 播放时天然连续，
@@ -92,27 +81,36 @@ const Sfx = (() => {
     return out;
   };
   Object.assign(S.sounds, sounds);
-  let loops = {}, started = false, gT = 14, wT = 2, bT = 9, cur = { w: 0, r: 0, wi: 0, bird: 0, music: 1, scene: 'menu' }, fT = 12;
+  let loops = {}, started = false, gT = 14, wT = 2, bT = 9, cur = { w: 0, r: 0, wi: 0, bird: 0, scene: 'menu' }, fT = 12;
   // how much of each bed belongs to a place: calm lapping, babbling brook, night insects, waves on rock
   const BEDS = { menu: { calm: .8 }, mine: { calm: .5 }, lake: { calm: .6 }, stream: { brook: 1 }, marsh: { calm: .25, insect: 1 }, reservoir: { shore: 1, calm: .15 } };
+  // 每个 loop 的目标增益缓存：只有变化超过阈值才真正调用 setTargetAtTime（原来每帧 6 次，约 360 次/秒）
+  const lastGain = {};
+  function setGain(name, v) { const L = loops[name]; if (!L) return; if (lastGain[name] !== undefined && Math.abs(v - lastGain[name]) < .005) return; lastGain[name] = v; L.setGain(v); }
   const api = {
     // 加载页调用：把较重的氛围音先合成成 PCM，start() 时无需再现场计算
-    prewarm() { ['ambCalm', 'ambBrook', 'ambInsect', 'ambShore', 'ambRain', 'ambWind'].forEach(n => S.prepare(n)); },
+    prewarm() { ['ambCalm', 'ambBrook', 'ambInsect', 'ambShore', 'ambRain', 'ambWind'].forEach(n => S.prepare(n));
+      // 蛙鸣 / 鸟鸣按随机 seed 惰性合成（10 / 12 个变体），沼泽场景首次触发会在主线程合成缓冲造成掉帧：全部预热
+      for (let i = 1; i <= 10; i++) S.prepare('frog', [i]); for (let i = 1; i <= 12; i++) S.prepare('chirp', [i]); },
     start() { S.start(); if (started) return; started = true;
-      loops.calm = S.loop('ambCalm', { gain: 0 }); loops.brook = S.loop('ambBrook', { gain: 0 }); loops.insect = S.loop('ambInsect', { gain: 0 }); loops.shore = S.loop('ambShore', { gain: 0 }); loops.rain = S.loop('ambRain', { gain: 0 }); loops.wind = S.loop('ambWind', { gain: 0 }); applyAmb(); },
+      loops.calm = S.loop('ambCalm', { gain: 0 }); loops.brook = S.loop('ambBrook', { gain: 0 }); loops.insect = S.loop('ambInsect', { gain: 0 }); loops.shore = S.loop('ambShore', { gain: 0 }); loops.rain = S.loop('ambRain', { gain: 0 }); loops.wind = S.loop('ambWind', { gain: 0 });
+      for (const k in lastGain) delete lastGain[k]; applyAmb(); },
     play(n, o) { S.play(n, o); },
-    // ambience mix: water 0..1, rain 0..1, wind 0..1, birds 0..1, music 0..1
+    playAt(n, pos, cam, o) { S.playAt(n, pos, cam, o); },
+    // ambience mix: water 0..1, rain 0..1, wind 0..1, birds 0..1, night 0..1
     mix(o) { Object.assign(cur, o); applyAmb(); },
     scene(id) { if (cur.scene !== id) { cur.scene = id; applyAmb(); } },
     // random one-shots: seagull calls and surf swells; rates scale the average frequency (1 ≈ every ~12 s / ~7 s)
-    tick(dt, o) { if (!started || !S.enabled) return; gT -= dt * (o.gull || 0); wT -= dt * (o.wave || 0); bT -= dt * (o.bird || 0); fT -= dt * (o.frog || 0);
-      if (fT <= 0) { fT = 7 + Math.random() * 14; S.play('frog', { args: [Math.floor(Math.random() * 10) + 1], gain: .22 + Math.random() * .12, pan: (Math.random() - .5) * 1.6, rate: .9 + Math.random() * .2, send: .5 }); }
-      if (bT <= 0) { bT = 25 + Math.random() * 40; S.play('chirp', { args: [Math.floor(Math.random() * 12) + 1], gain: .16 + Math.random() * .1, pan: (Math.random() - .5) * 1.6, rate: .95 + Math.random() * .12, send: .5 }); }
-      if (gT <= 0) { gT = 30 + Math.random() * 40; S.play('gull', { gain: .3 + Math.random() * .25, pan: (Math.random() - .5) * 1.6, rate: .92 + Math.random() * .22, send: .55 }); }
-      if (wT <= 0) { wT = 4 + Math.random() * 6; S.play('wave', { gain: .22 + Math.random() * .12, pan: (Math.random() - .5) * 1.2, rate: .9 + Math.random() * .2, send: .4, args: [5] }); } },
+    // 传了相机就做空间化：声源放在相机前方 8~25m、左右随机，听感上是从水里 / 岸上 / 天上传来，而不是贴在耳朵边
+    tick(dt, o, cam) { if (!started || !S.enabled) return; gT -= dt * (o.gull || 0); wT -= dt * (o.wave || 0); bT -= dt * (o.bird || 0); fT -= dt * (o.frog || 0);
+      const e = cam && cam.matrixWorld ? cam.matrixWorld.elements : null, at = (far, side, h) => { if (!e) return null; const f = 8 + Math.random() * 17, s = (Math.random() - .5) * 2 * side; return { x: cam.position.x + (-e[8]) * f + e[0] * s, y: cam.position.y + h + (-e[9]) * f, z: cam.position.z + (-e[10]) * f + e[2] * s }; }, P = (n, a, g, r, sd) => { const p = at(...a); p ? S.playAt(n, p, cam, { args: n === 'frog' || n === 'chirp' ? [Math.floor(Math.random() * (n === 'frog' ? 10 : 12)) + 1] : n === 'wave' ? [5] : undefined, gain: g, rate: r, send: sd }) : S.play(n, { args: n === 'frog' || n === 'chirp' ? [Math.floor(Math.random() * (n === 'frog' ? 10 : 12)) + 1] : n === 'wave' ? [5] : undefined, gain: g, pan: (Math.random() - .5) * 1.6, rate: r, send: sd }); };
+      if (fT <= 0) { fT = 7 + Math.random() * 14; P('frog', [10, 12, -.4], .5 + Math.random() * .3, .9 + Math.random() * .2, .5); }
+      if (bT <= 0) { bT = 25 + Math.random() * 40; P('chirp', [14, 22, 4], .5 + Math.random() * .3, .95 + Math.random() * .12, .5); }
+      if (gT <= 0) { gT = 30 + Math.random() * 40; P('gull', [30, 40, 14], .9 + Math.random() * .7, .92 + Math.random() * .22, .55); }
+      if (wT <= 0) { wT = 4 + Math.random() * 6; P('wave', [18, 14, -1], .6 + Math.random() * .3, .9 + Math.random() * .2, .4); } },
     setEnabled(v) { S.setEnabled(v); }
   };
-  function applyAmb() { const B = BEDS[cur.scene] || BEDS.menu, quiet = 1 - Math.min(1, cur.r * 1.3), w = cur.w; if (loops.calm) loops.calm.setGain(.2 * (B.calm || 0) * w); if (loops.brook) loops.brook.setGain(.3 * (B.brook || 0) * w * (1 - .4 * cur.r)); if (loops.insect) loops.insect.setGain(.2 * (B.insect || 0) * quiet * (1 - .6 * Math.min(1, cur.wi))); if (loops.shore) loops.shore.setGain(.28 * (B.shore || 0) * w * (1 + .6 * cur.wi)); if (loops.rain) loops.rain.setGain(.6 * cur.r); if (loops.wind) loops.wind.setGain(.45 * cur.wi); }
+  function applyAmb() { const B = BEDS[cur.scene] || BEDS.menu, quiet = 1 - Math.min(1, cur.r * 1.3), w = cur.w, night = cur.night || 0; setGain('calm', .2 * (B.calm || 0) * w); setGain('brook', .3 * (B.brook || 0) * w * (1 - .4 * cur.r)); setGain('insect', .2 * Math.max(B.insect || 0, night * .6) * quiet * (1 - .6 * Math.min(1, cur.wi))); setGain('shore', .28 * (B.shore || 0) * w * (1 + .6 * cur.wi)); setGain('rain', .6 * cur.r); setGain('wind', .45 * cur.wi); }
   return api;
 })();
 // 微信小游戏：模块作用域内声明不会自动全局，这里显式挂到 GameGlobal 供其他源文件按原有顺序访问

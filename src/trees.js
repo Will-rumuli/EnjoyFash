@@ -10,7 +10,7 @@ const Trees = (() => {
 
   // ---------- textures ----------
   function canvasTex(w, h, draw, repeat) { const c = Platform.createCanvas(w, h), g = c.getContext('2d'); draw(g, w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; }
-  let _leaf, _frond, _bark, _ring;
+  let _leaf, _frond, _bark, _ring, _tree, _lnrm;
   function leafTex() {
     return _leaf || (_leaf = canvasTex(256, 256, (g, W, H) => {
       const R = PG.rng(5); g.clearRect(0, 0, W, H);
@@ -31,6 +31,16 @@ const Trees = (() => {
       g.strokeStyle = 'rgb(130,150,60)'; g.lineWidth = 3; g.beginPath(); g.moveTo(64, H); g.lineTo(64, 4); g.stroke();
     }));
   }
+  // 远景整树剪影：一团带明暗的叶团 + 枝干，3 张交叉卡就能撑起一棵远树（比 640 张叶片卡便宜两个数量级）
+  function treeTex() {
+    return _tree || (_tree = canvasTex(256, 256, (g, W, H) => {
+      const R = PG.rng(21); g.clearRect(0, 0, W, H);
+      g.fillStyle = '#3b2d20'; g.beginPath(); g.moveTo(117, 256); g.lineTo(122, 150); g.lineTo(134, 150); g.lineTo(139, 256); g.closePath(); g.fill();
+      for (let i = 0; i < 46; i++) { g.strokeStyle = '#3b2d20'; g.lineWidth = 2 + R() * 3; g.beginPath(); g.moveTo(128, 175 + R() * 40); g.lineTo(128 + (R() - .5) * 150, 60 + R() * 90); g.stroke(); }
+      for (let i = 0; i < 700; i++) { const a = R() * 6.28, rr = Math.pow(R(), .6), x = 128 + Math.cos(a) * rr * 104, y = 100 + Math.sin(a) * rr * 82, k = (.62 + .5 * R()) * (1.12 - rr * .45) * (.8 + .45 * clamp((100 - y) / 80)); g.fillStyle = `rgb(${60 * k | 0},${120 * k | 0},${38 * k | 0})`; g.beginPath(); g.ellipse(x, y, 7 + R() * 7, 4 + R() * 4, R() * 3.14, 0, 6.3); g.fill(); }
+    }));
+  }
+  function leafNrm() { return _lnrm || (_lnrm = Gfx.normalTex(leafTex().image, 6)); }   // 叶脉与叶缘的起伏（贴图亮度当高度）
   function barkTex(rings) {
     if (rings && _ring) return _ring; if (!rings && _bark) return _bark;
     const t = canvasTex(128, 256, (g, W, H) => {
@@ -61,15 +71,30 @@ const Trees = (() => {
     };
     mat.customProgramCacheKey = () => 'sway' + key; return mat;
   }
+  // 叶片材质补丁：① 去掉背面法线翻转（树冠用的是球面法线，翻转会让背光卡片发黑）② 逆光透射（叶片背对太阳时透过来的黄绿光，
+  // 替代原来用 emissiveMap 假装的透光）。补丁必须在 hfShadow 之后打：Gfx.patch 后打的代码紧跟 include 之后执行，
+  // 这样透射光也会被高度场阴影压暗
+  const NFB = THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', '').replace('tbn[0] *= faceDirection;', '').replace('tbn[1] *= faceDirection;', '');
+  function foliate(mat, key) {
+    return Gfx.patch(mat, 'fol' + key, sh => {
+      sh.uniforms.uSun = Gfx.U.uSun; sh.uniforms.uSunC = Gfx.U.uSunC;   // uSun / uSunC 已由 atmo 的雾补丁在 fog_pars_fragment 里声明（USE_FOG 下），这里只补不开雾时的那一份，重复声明会编译失败
+      sh.fragmentShader = '#ifndef USE_FOG\nuniform vec3 uSun, uSunC;\n#endif\n' + sh.fragmentShader.replace('#include <normal_fragment_begin>', NFB).replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        { vec3 sv = normalize((viewMatrix * vec4(uSun, 0.)).xyz); float bk = pow(max(dot(-normalize(vViewPosition), sv), 0.), 3.) + max(dot(-normal, sv), 0.) * .35;
+          reflectedLight.directDiffuse += diffuseColor.rgb * uSunC * vec3(1.15, 1.3, .45) * bk;     // bk 第二项：光从叶片背面透过来（不看视角），整棵背光树冠都有透光
+          reflectedLight.indirectDiffuse *= 1.45; }   // 叶丛互相遮挡不该按朗伯体算死：环境光加成一点，背光面才不是死黑`);
+    });
+  }
   const mats = {};
   function material(kind) {
     if (mats[kind]) return mats[kind];
     let m;
     if (kind === 'bark') m = new THREE.MeshStandardMaterial({ map: barkTex(false), roughness: .96 });
     else if (kind === 'palmbark') m = new THREE.MeshStandardMaterial({ map: barkTex(true), roughness: .92 });
-    else if (kind === 'leaf') m = new THREE.MeshStandardMaterial({ map: leafTex(), vertexColors: true, alphaTest: .45, side: THREE.DoubleSide, roughness: .62, emissive: new THREE.Color(.10, .24, .05), emissiveMap: leafTex(), emissiveIntensity: .5 });
-    else m = new THREE.MeshStandardMaterial({ map: frondTex(), alphaTest: .4, side: THREE.DoubleSide, roughness: .6, emissive: new THREE.Color(.1, .22, .05), emissiveMap: frondTex(), emissiveIntensity: .45 });
-    return mats[kind] = swayify(m, kind);
+    else if (kind === 'leaf') m = new THREE.MeshStandardMaterial({ map: leafTex(), normalMap: Gfx.at(1) ? leafNrm() : null, normalScale: new THREE.Vector2(.6, .6), vertexColors: true, alphaTest: .45, side: THREE.DoubleSide, roughness: .62 });
+    else if (kind === 'far') m = new THREE.MeshStandardMaterial({ map: treeTex(), vertexColors: true, alphaTest: .45, side: THREE.DoubleSide, roughness: .7 });
+    else m = new THREE.MeshStandardMaterial({ map: frondTex(), alphaTest: .4, side: THREE.DoubleSide, roughness: .6 });
+    swayify(m, kind); Gfx.hfShadow(m, true);   // 树与地形共用同一份高度场：坡在阴影里时树也跟着暗
+    return mats[kind] = kind === 'bark' || kind === 'palmbark' ? m : foliate(m, kind);
   }
 
   // ---------- geometry accumulation ----------
@@ -132,14 +157,27 @@ const Trees = (() => {
     return { wood: toGeo(wood), canopy: toGeo(fr), woodMat: 'palmbark', canopyMat: 'frond', height: H };
   }
 
+  // ---------- 远景 LOD：3 张交叉卡 + 整树剪影贴图 ----------
+  function broadleafFar(seed, o = {}) {
+    const R = PG.rng(seed), H = o.h || 9 + R() * 3.5, a = acc(), Wd = H * .95, cs4 = [[-1, 0, 0, 0], [1, 0, 1, 0], [1, 1, 1, 1], [-1, 1, 0, 1]];
+    for (let k = 0; k < 3; k++) { const an = k * Math.PI / 3, cx = Math.cos(an) * Wd * .5, cz = Math.sin(an) * Wd * .5, base = a.p.length / 3;
+      for (const [sx, sy, u, v] of cs4) { const x = cx * sx, y = sy * H * 1.08, z = cz * sx, l = Math.hypot(x, .55 * H, z); a.p.push(x, y, z); a.n.push(x / l, .55 * H / l, z / l); a.uv.push(u, v); a.c.push(1, 1, 1); a.s.push(clamp(y / H), k * .37, 0); }
+      a.i.push(base, base + 1, base + 2, base, base + 2, base + 3); }
+    return { wood: null, canopy: toGeo(a), woodMat: 'bark', canopyMat: 'far', height: H };
+  }
+
   // ---------- instancing / placement ----------
-  function variants(kind, n, seed0, o) { const out = []; for (let i = 0; i < n; i++) out.push(kind === 'palm' ? palm(seed0 + i * 17, o) : broadleaf(seed0 + i * 17, o)); return out; }
-  // places: [{x,y,z,s,ry}] — distributed round-robin over the variants, one InstancedMesh pair per variant
+  function variants(kind, n, seed0, o) { const out = []; for (let i = 0; i < n; i++) { const sd = seed0 + i * 17, v = kind === 'palm' ? palm(sd, o) : broadleaf(sd, o); v.seed = sd; v.o = o; out.push(v); } return out; }
+  // places: [{x,y,z,s,ry}] — distributed round-robin over the variants, one InstancedMesh pair per variant.
+  // 离相机 60m 外的树换用 3 张交叉卡的远景 LOD（相机站位固定在 z≈7.4，所以按到站位的距离静态分组就够）
   function forest(parent, vars, places, shadow) {
-    const g = new THREE.Group(), m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+    const g = new THREE.Group(), m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), far = p => Math.hypot(p.x, p.z - 7.4) >= 60;
+    const put = (geo, mk, list, sh) => { if (!geo || !list.length) return; const im = new THREE.InstancedMesh(geo, material(mk), list.length); im.frustumCulled = false; im.castShadow = !!sh; if (mk !== 'bark' && mk !== 'palmbark') im.layers.enable(1);   // 树冠单独一层：阴影相机只多渲这一层就能给树冠投影
+      list.forEach((p, i) => { q.setFromEuler(e.set(0, p.ry || 0, 0)); m4.compose(new V3(p.x, p.y, p.z), q, new V3(p.s, p.s, p.s)); im.setMatrixAt(i, m4); }); g.add(im); };
     vars.forEach((v, vi) => { const list = places.filter((_, i) => i % vars.length === vi); if (!list.length) return;
-      for (const [geo, mk] of [[v.wood, v.woodMat], [v.canopy, v.canopyMat]]) { const im = new THREE.InstancedMesh(geo, material(mk), list.length); im.frustumCulled = false; im.castShadow = !!shadow;
-        list.forEach((p, i) => { q.setFromEuler(e.set(0, p.ry || 0, 0)); m4.compose(new V3(p.x, p.y, p.z), q, new V3(p.s, p.s, p.s)); im.setMatrixAt(i, m4); }); g.add(im); } });
+      const can = v.canopyMat === 'leaf', nearL = can ? list.filter(p => !far(p)) : list, farL = can ? list.filter(far) : [];   // 只有阔叶树有远景卡；棕榈整棵都用近景几何，否则远处的会被整棵丢掉
+      put(v.wood, v.woodMat, nearL, shadow); put(v.canopy, v.canopyMat, nearL, shadow);
+      if (farL.length) put((v.far || (v.far = broadleafFar(v.seed, v.o))).canopy, 'far', farL, shadow); });
     parent.add(g); return g;
   }
   function single(v, scale = 1) { const g = new THREE.Group(); g.add(new THREE.Mesh(v.wood, material(v.woodMat)), new THREE.Mesh(v.canopy, material(v.canopyMat))); g.scale.setScalar(scale); g.children.forEach(c => c.frustumCulled = false); return g; }

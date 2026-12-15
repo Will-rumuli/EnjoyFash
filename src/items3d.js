@@ -1,6 +1,6 @@
 'use strict';
 // items3d.js — every inventory / currency icon is a real 3D model built from math and rendered once to a thumbnail
-// with PBR materials under a studio environment. No flat vector art: coin (lathed + embossed fish), faceted gem, glossy bolt,
+// with PBR materials under a studio environment. No flat vector art: coin (lathed + embossed ¥), prong-set gem, glossy bolt,
 // rods (rod.js), forged hooks (J-hook / circle hook / gold treble), live worm, dough bait, glowing vial, drink bottle, hourglass...
 const Items3D = (() => {
   const V3 = THREE.Vector3, TAU = Math.PI * 2;
@@ -42,12 +42,31 @@ const Items3D = (() => {
   }
 
   // ---------- models ----------
-  MODEL.coin = () => { const g = new THREE.Group(), gold = PM({ color: 0xe6b445, metalness: 1, roughness: .26, clearcoat: .3 }), body = mesh(latheG([[0, .07], [.78, .07], [.82, .13], [.97, .13], [1.0, .1], [1.0, -.1], [.97, -.13], [.82, -.13], [.78, -.07], [0, -.07]], 72), gold);
-    const ex = new THREE.ExtrudeGeometry(fishShape(1.1), { depth: .05, bevelEnabled: true, bevelSize: .012, bevelThickness: .012, bevelSegments: 2 }); const f = mesh(ex, PM({ color: 0xf2cf70, metalness: 1, roughness: .3 })); f.rotation.x = -Math.PI / 2; f.position.set(0, .07, 0); f.scale.set(1, 1, 1);
-    const ring = mesh(new THREE.TorusGeometry(.66, .022, 8, 64), gold); ring.rotation.x = Math.PI / 2; ring.position.y = .075; g.add(body, f, ring); for (let i = 0; i < 40; i++) { const a = i / 40 * TAU, r = mesh(new THREE.BoxGeometry(.03, .2, .04), gold); r.position.set(Math.cos(a) * 1.0, 0, Math.sin(a) * 1.0); r.rotation.y = -a; g.add(r); } g.rotation.set(1.15, 0, .35); return g; };
-  MODEL.gem = () => { const g = new THREE.Group(), m = PM({ color: 0x38a8f2, metalness: .05, roughness: .05, clearcoat: 1, envMapIntensity: 2.4, emissive: 0x0a3a88, emissiveIntensity: .55, flatShading: true });
-    const crown = mesh(new THREE.CylinderGeometry(.58, 1, .34, 8, 1), m); crown.position.y = .17; const table = mesh(new THREE.CircleGeometry(.58, 8), PM({ color: 0x9be4ff, metalness: 0, roughness: .02, clearcoat: 1, envMapIntensity: 2.8, emissive: 0x2a86d8, emissiveIntensity: .5 })); table.rotation.x = -Math.PI / 2; table.position.y = .341;
-    const pav = mesh(new THREE.ConeGeometry(1, 1.0, 8, 1), m); pav.rotation.x = Math.PI; pav.position.y = -.5; g.add(crown, table, pav); g.rotation.set(.35, .4, .12); return g; };
+  // 金币：亮金厚币身 + 凸起 ￥ 符号 + 内圈滚珠，和旧版鱼形图案完全区分
+  MODEL.coin = () => {
+    const g = new THREE.Group(), gold = PM({ color: 0xffc63a, metalness: 1, roughness: .2, clearcoat: .5, clearcoatRoughness: .16 }), face = PM({ color: 0xffe07a, metalness: 1, roughness: .28 }), bronze = PM({ color: 0x8f4e03, metalness: 1, roughness: .34 });
+    const body = mesh(latheG([[0, .09], [.72, .09], [.79, .12], [.86, .17], [1.0, .17], [1.04, .13], [1.04, -.13], [1.0, -.17], [.86, -.17], [.79, -.12], [.72, -.09], [0, -.09]], 64), gold);
+    const ft = mesh(new THREE.CylinderGeometry(.70, .70, .035, 64), face, 0, .10, 0), fb = mesh(new THREE.CylinderGeometry(.70, .70, .035, 64), face, 0, -.10, 0);
+    const ring = mesh(new THREE.TorusGeometry(.715, .022, 10, 64), gold); ring.rotation.x = Math.PI / 2; ring.position.y = .125;
+    const rect = (w, h) => { const s = new THREE.Shape(); s.moveTo(-w / 2, -h / 2); s.lineTo(w / 2, -h / 2); s.lineTo(w / 2, h / 2); s.lineTo(-w / 2, h / 2); s.closePath(); return s; };
+    const emb = (w, h, cx, cy, rz) => { const geo = new THREE.ExtrudeGeometry(rect(w, h), { depth: .06, bevelEnabled: true, bevelSize: .012, bevelThickness: .011, bevelSegments: 2 }); geo.rotateZ(rz); geo.rotateX(-Math.PI / 2); geo.translate(cx, .113, -cy); g.add(new THREE.Mesh(geo, bronze)); };
+    emb(.13, .80, 0, -.20, 0);                                   // 竖笔
+    emb(.13, .50, -.16, .37, .62); emb(.13, .50, .16, .37, -.62); // 两撇
+    emb(.66, .11, 0, -.02, 0); emb(.66, .11, 0, -.22, 0);         // 两横
+    for (let i = 0; i < 30; i++) { const a = i / 30 * TAU; g.add(mesh(new THREE.SphereGeometry(.030, 10, 8), gold, Math.cos(a) * .80, .12, Math.sin(a) * .80)); }
+    g.add(body, ft, fb, ring); g.rotation.set(1.08, .18, .06); return g;
+  };
+  // 钻石：16 面亮青宝石 + 金色腰圈与四爪镶嵌，轮廓和旧版裸宝石明显不同
+  MODEL.gem = () => {
+    const g = new THREE.Group(), stone = PM({ color: 0x35ccff, metalness: .06, roughness: .04, clearcoat: 1, clearcoatRoughness: .02, envMapIntensity: 2.7, emissive: 0x0a5ec8, emissiveIntensity: .5, flatShading: true }), tableM = PM({ color: 0xe6fdff, metalness: 0, roughness: .01, clearcoat: 1, envMapIntensity: 3.4, emissive: 0x3ab0ff, emissiveIntensity: .38 }), bezel = PM({ color: 0xffc63a, metalness: 1, roughness: .2, clearcoat: .5 });
+    const crown = mesh(new THREE.CylinderGeometry(.60, 1.0, .36, 16, 1), stone); crown.position.y = .25;
+    const table = mesh(new THREE.CircleGeometry(.60, 16), tableM); table.rotation.x = -Math.PI / 2; table.position.y = .431;
+    const pav = mesh(new THREE.ConeGeometry(1.0, .96, 16, 1), stone); pav.rotation.x = Math.PI; pav.position.y = -.48;
+    const band = mesh(new THREE.CylinderGeometry(1.04, 1.04, .14, 16, 1, true), bezel);
+    g.add(crown, table, pav, band);
+    for (let i = 0; i < 4; i++) { const a = i / 4 * TAU + Math.PI / 4, p = mesh(new THREE.BoxGeometry(.11, .30, .11), bezel, Math.cos(a) * .92, .17, Math.sin(a) * .92); p.rotation.y = -a; g.add(p); }
+    g.rotation.set(.24, .5, .10); return g;
+  };
   MODEL.bolt = () => { const g = new THREE.Group(), sh = new THREE.Shape(); [[.2, 1.05], [-.62, -.12], [-.08, -.12], [-.32, -1.05], [.66, .22], [.06, .22], [.5, 1.05]].forEach(([x, y], i) => i ? sh.lineTo(x, y) : sh.moveTo(x, y)); sh.closePath();
     const e = new THREE.ExtrudeGeometry(sh, { depth: .28, bevelEnabled: true, bevelSize: .06, bevelThickness: .06, bevelSegments: 4 }); e.translate(0, 0, -.14); g.add(mesh(e, PM({ color: 0x7fe06a, emissive: 0x2f9a38, emissiveIntensity: .7, roughness: .22, metalness: .1, clearcoat: 1 }))); g.rotation.set(.1, -.4, .1); return g; };
   MODEL.basket = () => { const g = Util.basket(); g.scale.setScalar(1); const h = mesh(new THREE.TorusGeometry(.62, .028, 8, 32, Math.PI), SM({ color: 0x8a5a24, roughness: .8 })); h.position.y = .9; g.add(h);
