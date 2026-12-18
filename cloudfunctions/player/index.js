@@ -21,7 +21,8 @@ const dataAtOf = d => capAt((d && d.data && d.data.updatedAt) || (d && d.dataAt)
 // 避免 d 随版本累积任意键把单文档撑到 1MB 上限。
 const SAVE_KEYS = ['name', 'lv', 'exp', 'coins', 'gems', 'energy', 'energyAt', 'inv', 'seen', 'caught', 'rod', 'hook',
   'ownRods', 'ownHooks', 'baits', 'bait', 'items', 'sound', 'best', 'broken', 'sign', 'uuid', 'updatedAt', 'syncAt',
-  'skipLogin', 'privacyAgreed', 'loginPrompted', 'cloudAsked', 'diary', 'rec', 'q', 'tune'];
+  'skipLogin', 'privacyAgreed', 'loginPrompted', 'cloudAsked', 'diary', 'rec', 'q', 'tune',
+  'tank', 'rot', 'bestLv', 'gq', 'tut'];
 const MAX_BYTES = 800 * 1024;
 const byteLen = s => (typeof Buffer !== 'undefined' && Buffer.byteLength) ? Buffer.byteLength(s, 'utf8') : s.length;
 

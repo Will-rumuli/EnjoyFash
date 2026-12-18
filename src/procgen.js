@@ -138,6 +138,11 @@ const PG = (() => {
     for (let it = 0; it < 2; it++) { let ox = 0, oz = 0; for (const w of WV) { const ph = (px * w.dx + pz * w.dz) * w.k - t * w.w, a = Math.min(w.A * amp, w.cap), c = Math.cos(ph); ox += w.dx * a * c; oz += w.dz * a * c; } px = x - ox; pz = z - oz; }
     let h = 0; for (const w of WV) h += w.A * amp * Math.sin((px * w.dx + pz * w.dz) * w.k - t * w.w); return h;
   };
+  function swellH(east, south, time) {
+    const primary = east * .112 + south * .063 - time * 1.127;
+    const secondary = south * .089 - east * .067 - time * 1.037;
+    return Math.sin(primary) * .76 + Math.sin(secondary) * .42 + Math.sin(2 * primary) * .16;
+  }
   const wv = (w, fn) => `{ vec2 D = vec2(${w.dx.toFixed(4)}, ${w.dz.toFixed(4)}); float ph = dot(p, D) * ${w.k.toFixed(3)} - t * ${w.w.toFixed(4)}, a = min(${w.A} * uAmp, ${w.cap.toFixed(5)}), c = cos(ph), s = sin(ph); ${fn} }`;
   const GLSL_WAVES = `uniform float uAmp;
     vec3 wdisp(vec2 p, float t){ vec3 d = vec3(0.);
@@ -170,9 +175,24 @@ const PG = (() => {
       // PMREM is always 256² per face (4*256 tall cubeUV atlas); setEnv() rewrites these if a generator ever hands over another size
       defines: { ENVMAP_TYPE_CUBE_UV: '', CUBEUV_TEXEL_WIDTH: (1 / 768).toFixed(9), CUBEUV_TEXEL_HEIGHT: (1 / 1024).toFixed(9), CUBEUV_MAX_MIP: '8.0' },
       vertexShader: `uniform float uTime, uDisp; varying vec3 vW; varying vec2 vP0; varying float vH, vZ; ${GLSL_WAVES}
-        void main(){ vec4 w = modelMatrix * vec4(position, 1.); vP0 = w.xz; vec3 d = wdisp(w.xz, uTime) * uDisp; w.xyz += d; vH = d.y; vW = w.xyz;
+        #ifdef COAST_MAP
+          uniform float uSwell; varying vec3 vSwell;
+        #endif
+        void main(){ vec4 w = modelMatrix * vec4(position, 1.); vP0 = w.xz; vec3 d = wdisp(w.xz, uTime) * uDisp;
+          #ifdef COAST_MAP
+            vec2 primary = vec2(.112, .063), secondary = vec2(-.067, .089);
+            float first = dot(vP0, primary) - uTime * 1.127, second = dot(vP0, secondary) - uTime * 1.037;
+            float swell = .76 * sin(first) + .42 * sin(second) + .16 * sin(2. * first);
+            float attenuation = 1. - smoothstep(77., 229., distance(cameraPosition.xz, vP0));
+            vSwell = vec3(primary * (.76 * cos(first) + .32 * cos(2. * first)) + secondary * (.42 * cos(second)), swell) * uSwell * attenuation;
+            d *= .19 + .81 * attenuation; w.y += vSwell.z;
+          #endif
+          w.xyz += d; vH = d.y; vW = w.xyz;
           vec4 mv = viewMatrix * w; vZ = -mv.z; gl_Position = projectionMatrix * mv; }`,
       fragmentShader: `uniform float uTime, uRain, uLight, uFogD, uEnvK, uAbsorb, uHole, uDepthK; uniform vec3 uShallow, uDeep; uniform vec2 uFlow, uScr; uniform vec4 uRip[4];
+        #ifdef COAST_MAP
+          uniform sampler2D uCoast; uniform vec2 uChartScale, uStrand; uniform vec4 uSkiff; varying vec3 vSwell;
+        #endif
         uniform sampler2D uNrm, uEnv, tDepth; varying vec3 vW; varying vec2 vP0; varying float vH, vZ; ${GLSL_NOISE} ${GLSL_PAL} ${GLSL_WAVES}
         #include <cube_uv_reflection_fragment>
         vec2 ring(vec2 p, vec4 r){ if (r.w < .001) return vec2(0.); vec2 q = p - r.xy; float d = length(q) + 1e-3, x = d - r.z, e = exp(-x*x / 1.2);
@@ -183,6 +203,14 @@ const PG = (() => {
           return dv / max(d, 1e-3) * r * (1. - life) * (1. - life) * on; }
         void main(){ if (max(abs(vW.x), abs(vW.z)) < uHole) discard;   // the horizon sheet leaves a hole under the near layer so the lake bed shows through
           vec2 p = vW.xz, q = vP0; vec3 N0 = wnrm(q, uTime); vec2 g = -N0.xz / max(N0.y, .2);
+          #ifdef COAST_MAP
+            vec2 delta = p - uSkiff.xy;
+            vec2 skiff = vec2(dot(delta,uSkiff.zw),dot(delta,vec2(-uSkiff.w,uSkiff.z)));
+            float keel = dot(skiff * vec2(1.36,.428),skiff * vec2(1.36,.428));
+            if (uStrand.y > .5 && keel < 1.) discard;
+            g += vSwell.xy;
+            g.y += uStrand.x * (.043 * cos(p.y * 4.86 + 2.25 * uTime + sin(p.x * .37)) + .019 * sin(p.y * 9.31 + 3.25 * uTime + q.x));
+          #endif
           for (int i = 0; i < 4; i++) g += ring(p, uRip[i]);
           g += (drops(p, .8) + drops(p + 17., .45)) * (.55 * uRain);
           vec2 pf = p - uFlow * uTime; float fl = clamp(length(uFlow), 0., 2.);
@@ -197,7 +225,9 @@ const PG = (() => {
           vec3 body = mix(uDeep, uShallow, .25 + .75 * crest) * (.85 + .3 * vn(vec3(p * .8, uTime * .2))) * (.25 + .75 * uLight);
           body += uShallow * .6 * pow(crest, 3.) * uLight * (1. - uStorm);
           // reflection: the scene's own PMREM sky (clouds included) once Env has produced it, analytic gradient until then
-          vec3 col = mix(body, mix(skyBase(R), textureCubeUV(uEnv, R, .035).rgb, uEnvK), F);
+          vec3 reflection = skyBase(R);
+          if (uEnvK > .5) reflection = textureCubeUV(uEnv, R, .035).rgb;
+          vec3 col = mix(body, reflection, F);
           float sd = max(dot(R, uSun), 0.); col += uSunC * F * (55. * pow(sd, 1200.) + 3. * pow(sd, 120.) + .3 * pow(sd, 12.)) * (1. - uStorm * .85);
           { float dist = length(cameraPosition - vW), fade = 1. / (1. + dist * .004);
             vec2 jg = texture2D(uNrm, p * .31 + vec2(uTime * .043, uTime * .031)).xy - .5;
@@ -210,14 +240,36 @@ const PG = (() => {
             col += uSunC * streak * fade * (.35 + .65 * pathW) * (1. - uStorm * .9) * (1. - .7 * smoothstep(.0, .25, uRain)) * (.5 + .4 * F) * .8; }
           col += vec3(.9) * smoothstep(.74, 1., crest) * clamp(uAmp - .9, 0., 1.) * .5 * uLight;
           float fog = 1. - exp(-length(cameraPosition - vW) * uFogD); col = mix(col, palHor() * .92, fog);
+          #ifdef COAST_MAP
+          vec2 coastUV = vW.xz * uChartScale + .5;
+          vec2 chartEdge = abs(coastUV - .5);
+          float coast = 32. - texture2D(uCoast, coastUV).r * 36. * step(max(chartEdge.x,chartEdge.y), .5);
+          float dv = max(.0, coast * (.18 + .19 * smoothstep(0., 6., coast)) + vW.y), d = dv + .05;
+          float surf = .5 + .5 * vn(vec3(p * 1.86, uTime * .52));
+          float foamBand = sin(coast * 1.83 + uTime * 1.52 + n1.x * 1.1 + n2.y + 3. * vW.y);
+          float wash = (1. - smoothstep(.0, 1.65, dv)) * smoothstep(.36, .98, foamBand);
+          float fo = (1. - smoothstep(.015, .23, dv)) * surf * (.22 + .36 * uAmp);
+          fo += wash * smoothstep(.41, .78, surf) * (.42 + .27 * crest);
+          col = mix(col, reflection, (.24 + .28 * wash) * (1. - smoothstep(.1, 1.56, dv)));
+          fo += smoothstep(.52, 1.24, vSwell.z) * smoothstep(.48, .92, surf + .23 * n2.x) * (.38 + .62 * crest);
+          col += uShallow * vec3(.38,.85,.61) * (1. - smoothstep(.4, 7.8, dv)) * (.28 + .72 * uLight) * (1. - fog);
+          float sheltered = uStrand.x * (1. - smoothstep(.25,.76,uStorm));
+          vec3 quiet = mix(vec3(.033,.061,.076) * uLight, reflection * vec3(.35,.39,.46), clamp(.08 + .67 * F + 1.6 * g.y, .0, 1.));
+          quiet += max(col - vec3(.9), vec3(0.)) * .41;
+          col = mix(col, quiet, sheltered * (.97 - .9 * smoothstep(56., 270., vZ)));
+          col *= .43 + .57 * smoothstep(.64, 3.25, keel);
+          fo = clamp(fo * (1. - fog) * (1. - .82 * sheltered), 0., 1.);
+          #else
           // water column from the previous frame's linear depth: the view-space gap gives the soft intersection line, the reconstructed
           // bed height (ray through this pixel × depth) gives the real vertical depth — shallow water over a gentle beach stays clear
           float dz = texture2D(tDepth, gl_FragCoord.xy / uScr).r;
           vec3 fw = normalize(vW - cameraPosition); float cs = max(dot(fw, -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2])), .05);
           float d = uDepthK > .5 ? max(dz - vZ, 0.) : 1e3, dv = uDepthK > .5 ? max(vW.y - (cameraPosition.y + fw.y * dz / cs), 0.) : 1e3;
           float fo = smoothstep(.16, 0., dv) * (.5 + .5 * vn(vec3(p * 2.1, uTime * .4)));
+          #endif
           col = mix(col, vec3(.92, .96, 1.) * (.35 + .65 * uLight), fo * .75);
           gl_FragColor = vec4(col, max(smoothstep(0., .05, d) * (1. - exp(-dv * uAbsorb)), fo)); }` });
+    if (U.uCoast) m.defines.COAST_MAP = 1;
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size, segs, segs).rotateX(-Math.PI / 2), m); mesh.frustumCulled = false;
     mesh.renderOrder = -1;   // first among the transparent objects: splashes, rain and the fishing line must still draw on top of the surface
     const ev = []; let ring = 0;
@@ -389,11 +441,25 @@ const PG = (() => {
     function playAt(name, pos, cam, o = {}) { if (!ctx || !enabled || !cam) return play(name, o);
       const dx = pos.x - cam.position.x, dy = pos.y - cam.position.y, dz = pos.z - cam.position.z, d = Math.hypot(dx, dy, dz), e = cam.matrixWorld.elements;
       return play(name, Object.assign({}, o, { pan: (o.pan || 0) + (d < .5 ? 0 : Math.max(-1, Math.min(1, (dx * e[0] + dy * e[1] + dz * e[2]) / d))) * .8, gain: (o.gain === undefined ? 1 : o.gain) / (1 + d * .15) })); }
-    function loop(name, o = {}) { if (!ctx) return null; const b = getBuf(name, o.args); if (!b) return null; const s = ctx.createBufferSource(); s.buffer = b; s.loop = true; const g = chain(s, Object.assign({ send: 0, bus: 'amb' }, o)); s.start(0); return { setGain(v) { try { g.gain.setTargetAtTime(v, ctx.currentTime, .2); } catch (e) { g.gain.value = v; } }, stop() { try { s.stop(); } catch (e) { } } }; }
+    function loop(name, options = {}) {
+      if (!ctx) return null;
+      const buffer = getBuf(name, options.args); if (!buffer) return null;
+      const source = ctx.createBufferSource(); source.buffer = buffer; source.loop = true;
+      const volume = chain(source, Object.assign({ send: 0, bus: 'amb' }, options)); source.start(0);
+      function fade(parameter, value, duration) {
+        if (!parameter) return;
+        try { parameter.setTargetAtTime(value, ctx.currentTime, duration); } catch (error) { parameter.value = value; }
+      }
+      return {
+        setGain(value) { fade(volume.gain, value, .2); },
+        setRate(value) { fade(source.playbackRate, value, .085); },
+        stop() { try { source.stop(); } catch (error) { } }
+      };
+    }
     return { SR, sounds, bq, buf, norm, nz, start, prepare, play, playAt, loop, bus: () => bus, setEnabled(v) { enabled = v; if (master) master.gain.value = v ? .85 : 0; }, get enabled() { return enabled; } };
   })();
 
-  return { clamp, lerp, sm, rng, keyed, pulse, noise3, fbm, SD, surface, lathe, sky, water, waveH, rain, particles, puffTex, spray, ribbon, Synth, GLSL_NOISE, TAU };
+  return { clamp, lerp, sm, rng, keyed, pulse, noise3, fbm, SD, surface, lathe, sky, water, waveH, swellH, rain, particles, puffTex, spray, ribbon, Synth, GLSL_NOISE, TAU };
 })();
 
 // 微信小游戏：模块作用域内声明不会自动全局，这里显式挂到 GameGlobal 供其他源文件按原有顺序访问

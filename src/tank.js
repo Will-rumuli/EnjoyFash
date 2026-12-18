@@ -1,6 +1,6 @@
 'use strict';
 // tank.js — 水族箱：一间灯光下的玻璃缸，玩家钓到/摸到的鱼按个体养在这里。
-// 鱼会游动、抢食；喂食维持饱食度并让鱼增肥，断粮 24 小时后死亡（只能捞出当臭鱼）。
+// 鱼会游动、抢食；喂食维持饱食度并让鱼增肥，饱食归零 24 小时后死亡（只能捞出当臭鱼）。
 const Tank = (() => {
   const clamp = PG.clamp, lerp = PG.lerp;
   const TW = 6.2, TH = 2.8, TD = 2.4;   // 缸体尺寸（米）
@@ -135,7 +135,7 @@ const Tank = (() => {
           v.y = lerp(v.y, TH - .16, Math.min(1, dt * 1.6)); v.x += Math.sin(t * .5 + v.ph) * .06 * dt; v.z += Math.cos(t * .4 + v.ph) * .05 * dt;
           v.inst.group.position.set(v.x, v.y, v.z);
           v.inst.group.rotation.set(.18, v.h, Math.PI + Math.sin(t * .8 + v.ph) * .12);
-          Fish3D.update(v.inst, t * .6 + v.ph, .18); continue;
+          Fish3D.update(v.inst, t * .6 + v.ph, .08); continue;
         }
         // 找最近的鱼粮
         let tx = 0, tz = 0, chasing = false;
@@ -152,7 +152,7 @@ const Tank = (() => {
         if (v.z > mz || v.z < -mz) { v.z = clamp(v.z, -mz, mz); v.h = -v.h + (R() - .5) * .5; }
         v.inst.group.position.set(v.x, v.y, v.z);
         v.inst.group.rotation.set(Math.sin(t * 1.3 + v.ph) * .05, Math.atan2(-dz, dx), Math.sin(t * .9 + v.ph) * .08);
-        Fish3D.update(v.inst, t * (1.6 + v.spd) + v.ph, .45);
+        Fish3D.update(v.inst, t * (1.6 + v.spd) + v.ph, .14);
       }
       // 镜头轻微呼吸，像有人在水箱前看
       camera.position.x = Math.sin(t * .13) * .18; camera.position.y = 1.55 + Math.sin(t * .17) * .04; camera.lookAt(0, 1.35, 0);
@@ -188,80 +188,158 @@ const Tank = (() => {
       const n = Save.tankFeedAll();
       if (n) { dropFood(); UI.pushToast('已投喂 · 鱼粮 -' + n, '#ffe39a'); } else UI.pushToast('没有需要投喂的鱼', UI.C.dim);
     }
-    function actExpand() {
-      const cap = Save.d.tank.cap;
-      if (cap >= Data.TANK.capMax) { UI.pushToast('水箱已到最大容量', UI.C.dim); return; }
-      const c = Data.TANK.capCost(cap);
-      if (Save.d.coins < c) { UI.pushToast('金币不足 · 需要 ' + c, UI.C.bad); return; }
-      if (Save.tankExpand()) { UI.pushToast('水箱扩容 +' + Data.TANK.step, '#ffe39a'); }
+    function actClaimInc() {
+      const g = Save.tankClaimInc();
+      if (g) { UI.pushToast('水箱收益 +' + g + ' 金币', '#ffe39a'); refresh(); } else UI.pushToast('暂无可领取收益', UI.C.dim);
+    }
+    // ---- HUD 玻璃组件：白玻璃芯片 / 玻璃按钮 / 玻璃面板 / 状态标签 ----
+    function glassChip(x, y, w, h, r) {
+      const g = UI.ctx;
+      UI.rr(x, y + 7, w, h, r); g.fillStyle = 'rgba(3,22,36,.32)'; g.fill();
+      UI.rr(x, y, w, h, r); g.fillStyle = UI.vgrad(y, h, 'rgba(255,255,255,.96)', 'rgba(226,244,253,.92)'); g.fill();
+      g.save(); UI.rr(x, y, w, h, r); g.clip();
+      g.fillStyle = UI.vgrad(y, h * .6, 'rgba(255,255,255,.55)', 'rgba(255,255,255,0)'); g.fillRect(x, y, w, h * .6);
+      g.restore();
+      UI.rr(x + .75, y + .75, w - 1.5, h - 1.5, r); g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 1.4; g.stroke();
+    }
+    function glassPanel(x, y, w, h, r) {
+      const g = UI.ctx;
+      UI.rr(x, y + 12, w, h, r); g.fillStyle = 'rgba(3,22,36,.4)'; g.fill();
+      UI.rr(x, y, w, h, r); g.fillStyle = UI.vgrad(y, h, 'rgba(250,254,255,.97)', 'rgba(210,236,249,.95)'); g.fill();
+      g.save(); UI.rr(x, y, w, h, r); g.clip();
+      g.fillStyle = UI.vgrad(y, 96, 'rgba(255,255,255,.62)', 'rgba(255,255,255,0)'); g.fillRect(x, y, w, 96);
+      g.restore();
+      UI.rr(x + .8, y + .8, w - 1.6, h - 1.6, r); g.strokeStyle = 'rgba(255,255,255,.92)'; g.lineWidth = 1.6; g.stroke();
+      const lg = g.createLinearGradient(x, 0, x + w, 0);
+      lg.addColorStop(0, 'rgba(120,209,240,0)'); lg.addColorStop(.5, 'rgba(120,209,240,.55)'); lg.addColorStop(1, 'rgba(120,209,240,0)');
+      g.fillStyle = lg; g.fillRect(x + r, y, w - r * 2, 2);
+    }
+    // 玻璃按钮：tone = plain | jade | fire，只影响图标与浅色底
+    function glassBtn(x, y, w, h, label, tap, o) {
+      o = o || {};
+      const g = UI.ctx, r = o.r || 14, size = o.size || 19, isz = o.isz || 21, tone = o.tone || 'plain';
+      const accent = tone === 'jade' ? UI.C.jade : tone === 'fire' ? UI.C.fire : UI.C.sky;
+      glassChip(x, y, w, h, r);
+      if (tone !== 'plain') { g.save(); UI.rr(x, y, w, h, r); g.clip(); g.fillStyle = tone === 'jade' ? 'rgba(15,168,140,.13)' : 'rgba(11,107,144,.14)'; g.fillRect(x, y, w, h); g.restore(); }
+      const tw = label ? UI.measure(label, size, '700') : 0, hasIc = !!(o.art || o.icon), gap = hasIc && label ? 8 : 0;
+      let sx = x + (w - (hasIc ? isz + gap : 0) - tw) / 2;
+      if (hasIc) { if (o.art) UI.art(o.art, sx + isz / 2, y + h / 2, isz); else UI.icon(o.icon, sx + isz / 2, y + h / 2, isz, accent); sx += isz + gap; }
+      if (label) UI.text(label, sx, y + h / 2, { size, weight: '700', color: o.color || '#0d3a54', shadow: false, ink: true });
+      if (tap) UI.region(x, y, w, h + 4, { tap: () => { if (typeof Sfx !== 'undefined') Sfx.play('uiTap', { bus: 'ui', send: 0, gain: .5 }); tap(); } });
+    }
+    function chip(x, y, text, bg, border, color, size) {
+      const g = UI.ctx, s = size || 17, w = UI.measure(text, s, '700') + 18, h = s + 12;
+      UI.rr(x, y, w, h, h / 2); g.fillStyle = bg; g.fill();
+      UI.rr(x, y, w, h, h / 2); g.strokeStyle = border; g.lineWidth = 1.2; g.stroke();
+      UI.text(text, x + w / 2, y + h / 2, { size: s, weight: '700', color, align: 'center', shadow: false, ink: true });
+      return w;
     }
     function hud(step) {
-      const W = UI.W, H = UI.H, C = UI.C, SZ = UI.SIZE, tk = Save.d.tank, list = tk.fish;
-      // 顶部
-      UI.button(22, 18, 96, 46, '返回', 'fire', () => Game.setMode('menu'), { icon: 'back', size: 20, iconSize: 18 });
-      UI.text('水族箱', 134, 42, { size: SZ.title, weight: '700', ls: 3, color: '#f4fbff', stroke: 'rgba(8,34,50,.55)', sw: 5 });
-      UI.text(list.length + ' / ' + tk.cap, 300, 43, { size: SZ.head, color: '#dff1fb', weight: '700', stroke: 'rgba(8,34,50,.5)', sw: 4 });
-      // 右侧：金币、鱼粮、扩容
-      let rx = W - 22;
-      const ew = 158; UI.button(rx - ew, 18, ew, 46, tk.cap >= Data.TANK.capMax ? '已满级' : '扩容 +' + Data.TANK.step + ' · ' + Data.TANK.capCost(tk.cap), tk.cap >= Data.TANK.capMax ? 'dim' : 'jade', actExpand, { size: 18 }); rx -= ew + 10;
-      const fw = UI.pillWidth(String(Save.d.items.feed || 0), { h: 46 });
-      UI.pill(rx - fw, 18, fw, 46, 'feed', String(Save.d.items.feed || 0), { plus: true, onPlus: () => Game.open('shop') }); rx -= fw + 10;
-      const cw = UI.pillWidth(String(Save.d.coins), { h: 46 });
-      UI.pill(rx - cw, 18, cw, 46, 'coin', String(Save.d.coins)); rx -= cw + 10;
+      const g = UI.ctx, W = UI.W, H = UI.H, C = UI.C, SZ = UI.SIZE, tk = Save.d.tank, list = tk.fish,
+        sr = UI.safeR || 0, sb = UI.safeB || 0, sl = UI.safeL || 0, sw = UI.safeW || 0,
+        notchR = Math.max(0, sr - sw - 10);   // 扣掉胶囊宽度后，右侧真正的刘海/挖孔占位
+      // 顶部压暗：白字压在亮水面上也清晰
+      const top = g.createLinearGradient(0, 0, 0, 150);
+      top.addColorStop(0, 'rgba(4,26,42,.62)'); top.addColorStop(1, 'rgba(4,26,42,0)');
+      g.fillStyle = top; g.fillRect(0, 0, W, 150);
 
-      // 右侧鱼列表
-      const px = W - 330, py = 82, pw = 308, ph = H - 168;
-      UI.panel(px, py, pw, ph, { r: 18 });
-      UI.text('鱼', px + 18, py + 28, { size: SZ.head, weight: '700', color: '#0b3a54' });
-      if (list.length) UI.text('共 ' + list.length + ' 条', px + pw - 18, py + 28, { size: SZ.label, color: '#2a6a8a', align: 'right' });
-      const top = py + 52, rowH = 62, viewN = Math.floor((ph - 64) / rowH), maxPan = Math.max(0, (list.length - viewN) * rowH);
+      // 返回 + 标题（整体避开左侧刘海 safeL）
+      const ox = 22 + sl;
+      glassBtn(ox, 16, 104, 50, '返回', () => Game.setMode('menu'), { icon: 'back', size: 19, isz: 18 });
+      glassChip(ox + 116, 16, 50, 50, 15); UI.icon('tank', ox + 141, 41, 26, C.sky);
+      UI.text('水族箱', ox + 180, 33, { size: 32, weight: '700', ls: 3, color: '#ffffff', stroke: 'rgba(5,30,46,.72)', sw: 5, shadow: false });
+      UI.text(`${list.length} / ${tk.cap} 条`, ox + 182, 60, { size: 17, weight: '700', color: '#cbeafa', stroke: 'rgba(5,30,46,.6)', sw: 4, shadow: false });
+
+      // 右上：扩容 · 鱼粮 · 金币
+      let rx = W - 22 - sr;
+      const hb = 50;
+      const fw = UI.pillWidth(String(Save.d.items.feed || 0), { h: hb });
+      UI.pill(rx - fw, 16, fw, hb, 'feed', String(Save.d.items.feed || 0));
+      rx -= fw + 12;
+      const cwp = UI.pillWidth(String(Save.d.coins), { h: hb });
+      UI.pill(rx - cwp, 16, cwp, hb, 'coin', String(Save.d.coins));
+
+      // 右侧鱼列表（避开右侧刘海/挖孔）
+      const px = W - 22 - notchR - 308, py = 84, pw = 308, ph = H - 176 - sb;
+      glassPanel(px, py, pw, ph, 20);
+      UI.icon('fish', px + 30, py + 27, 22, C.sky);
+      UI.text('鱼', px + 48, py + 27, { size: SZ.head, weight: '700', color: '#0b3a54', shadow: false, ink: true });
+      const cnt = list.length + ' 条', cntW = UI.measure(cnt, 16, '700') + 18;
+      chip(px + pw - 16 - cntW, py + 13, cnt, 'rgba(23,135,201,.12)', 'rgba(23,135,201,.3)', C.sky, 16);
+      const top0 = py + 56, rowH = 68, clipB = top0 + ph - 66, maxPan = Math.max(0, list.length * rowH - (ph - 70));
       S.panY = clamp(S.panY, 0, maxPan);
-      const g = UI.ctx; g.save(); g.beginPath(); g.rect(px + 8, top, pw - 16, ph - 60); g.clip();
+      g.save(); g.beginPath(); g.rect(px + 8, top0 - 2, pw - 16, ph - 66); g.clip();
       for (let i = 0; i < list.length; i++) {
-        const f = list[i], ry = top + i * rowH - S.panY;
-        if (ry > py + ph - 8 || ry + rowH < top) continue;
+        const f = list[i], ry = top0 + i * rowH - S.panY;
+        if (ry > py + ph || ry + rowH < top0) continue;
         const dead = Save.tankDead(f), on = f.u === S.sel, sp = Data.byId[f.id];
-        if (on) UI.fillRR(px + 10, ry + 4, pw - 20, rowH - 8, 12, 'rgba(255,255,255,.85)', UI.C.fire, 2);
-        if (sp) g.drawImage(img(sp.id), px + 22, ry + rowH / 2 - 17, 34, 34);
-        UI.text(sp ? sp.name : f.id, px + 62, ry + 20, { size: SZ.body, weight: '700', color: dead ? '#8a2c22' : '#0b3a54' });
-        UI.text(Save.tankKg(f).toFixed(2) + ' kg', px + 62, ry + 44, { size: SZ.label, color: '#2a6a8a' });
-        UI.text(dead ? '已死' : fmtS(f.sat), px + pw - 18, ry + 22, { size: SZ.label, color: dead ? '#c0392b' : (f.sat > 0 ? '#1f7a5a' : '#b06a12'), align: 'right', weight: '700' });
-        UI.text(dead ? '臭鱼' : '+' + Save.tankPrice(f), px + pw - 18, ry + 44, { size: SZ.cap, color: dead ? '#b06a12' : '#7a5a18', align: 'right' });
-        dragReg(px + 10, ry + 4, pw - 20, rowH - 8, () => { S.sel = f.u; });
+        const bx = px + 10, bw = pw - 20, by = ry + 3, bh = rowH - 10;
+        UI.rr(bx, by, bw, bh, 13); g.fillStyle = on ? 'rgba(255,243,222,.96)' : dead ? 'rgba(255,240,236,.78)' : 'rgba(255,255,255,.66)'; g.fill();
+        if (on) { UI.rr(bx + 1, by + 1, 4, bh - 2, 2); g.fillStyle = C.fire; g.fill(); }
+        UI.rr(bx, by, bw, bh, 13); g.strokeStyle = on ? C.fire : 'rgba(12,52,78,.14)'; g.lineWidth = on ? 2 : 1.2; g.stroke();
+        UI.fillRR(bx + 10, by + 10, 42, 42, 10, '#ffffff', 'rgba(12,52,78,.12)', 1);
+        if (sp) { g.save(); UI.rr(bx + 10, by + 10, 42, 42, 10); g.clip(); g.drawImage(img(sp.id), bx + 10, by + 10, 42, 42); g.restore(); }
+        UI.text(sp ? sp.name : f.id, bx + 62, by + 17, { size: 20, weight: '700', color: dead ? '#8a2c22' : '#0b3a54', shadow: false, ink: true });
+        UI.text(Save.tankKg(f).toFixed(2) + ' kg', bx + 62, by + 41, { size: 17, color: '#2a6a8a', shadow: false, ink: true });
+        const st = dead ? '已死亡' : fmtS(f.sat), stW = UI.measure(st, 16, '700') + 18;
+        // 右侧「状态 + 价格」跟左侧「鱼名 + 重量」两条线对齐（都在行内垂直居中）
+        chip(bx + bw - 12 - stW, by + 3, st, dead ? 'rgba(224,75,61,.13)' : f.sat > 0 ? 'rgba(15,168,140,.14)' : 'rgba(115,87,200,.14)',
+          dead ? 'rgba(224,75,61,.45)' : f.sat > 0 ? 'rgba(15,168,140,.4)' : 'rgba(115,87,200,.4)',
+          dead ? C.bad : f.sat > 0 ? C.jade : '#5a45a8', 16);
+        UI.text(dead ? '臭鱼' : '+' + Save.tankPrice(f), bx + bw - 12, by + 41, { size: 17, weight: '700', color: dead ? '#a4443a' : '#0a6b8f', align: 'right', shadow: false, ink: true });
+        // 只把列表可见区域内的部分登记为可点/可拖，避免滚出面板的行在面板外抢走点击
+        const cy0 = Math.max(by, top0), cy1 = Math.min(by + bh, clipB);
+        if (cy1 > cy0) dragReg(bx, cy0, bw, cy1 - cy0, () => { S.sel = f.u; });
       }
       g.restore();
-      if (!list.length) { UI.text('空水箱', px + pw / 2, py + ph / 2 - 8, { size: SZ.head, color: 'rgba(255,255,255,.85)', align: 'center', weight: '700' }); UI.text('结算页可以把渔获放进来', px + pw / 2, py + ph / 2 + 26, { size: SZ.label, color: 'rgba(232,246,255,.7)', align: 'center' }); }
-      if (maxPan > 2) UI.text('上下拖动 · 查看更多', px + pw / 2, py + ph - 14, { size: SZ.cap, color: '#2a6a8a', align: 'center' });
+      if (!list.length) {
+        UI.icon('fish', px + pw / 2, py + ph / 2 - 34, 52, 'rgba(23,135,201,.45)');
+        UI.text('空水箱', px + pw / 2, py + ph / 2 + 8, { size: SZ.head, color: '#2a6a8a', align: 'center', weight: '700', shadow: false });
+        UI.text('结算页可以把渔获放进来', px + pw / 2, py + ph / 2 + 38, { size: 17, color: '#5b8aa5', align: 'center', shadow: false });
+      }
+      if (maxPan > 2) UI.text('上下拖动 · 查看更多', px + pw / 2, py + ph - 13, { size: 17, color: '#5b8aa5', align: 'center', shadow: false });
 
-      // 底部操作栏
-      const f = list.find(x => x.u === S.sel) || null, ax = 22, aw = W - 372, pb = H - 170;
-      const sp = f ? Data.byId[f.id] : null;
+      // 底部操作栏（左边避开刘海，右边留出列表面板宽度）
+      const f = list.find(x => x.u === S.sel) || null, ax = 22 + sl, aw = px - 20 - ax, pb = H - 170 - sb, sp = f ? Data.byId[f.id] : null;
+      glassPanel(ax, pb, aw, 158, 20);
       if (f && sp) {
-        UI.panel(ax, pb, aw, 158, { r: 18 });
-        g.drawImage(img(sp.id), ax + 20, pb + 20, 58, 58);
-        UI.text(sp.name, ax + 92, pb + 32, { size: SZ.head, weight: '700', color: '#0b3a54' });
         const dead = Save.tankDead(f);
-        UI.text(Save.tankKg(f).toFixed(2) + ' kg · ' + (dead ? '已死亡' : f.sat > 0 ? '饱食 ' + fmtT(f.sat) : '饥饿 ' + fmtT(-f.sat)), ax + 92, pb + 62, { size: SZ.label, color: dead ? '#c0392b' : '#2a6a8a' });
-        UI.text(dead ? '只能捞出当臭鱼' : '肥度 +' + Math.round(f.grow * 100) + '% · 售价 ' + Save.tankPrice(f), ax + 92, pb + 90, { size: SZ.label, color: '#7a5a18' });
-        const need = Save.tankNeed(f), bw = 168, by = pb + 104;
-        if (dead) UI.button(ax + aw - bw - 14, by, bw, 46, '捞出 · 臭鱼 +' + Save.rotPrice(f.id), 'ghost', actRot, { size: 18 });
+        UI.fillRR(ax + 20, pb + 22, 64, 64, 14, '#ffffff', 'rgba(12,52,78,.12)', 1);
+        g.save(); UI.rr(ax + 20, pb + 22, 64, 64, 14); g.clip(); g.drawImage(img(sp.id), ax + 20, pb + 22, 64, 64); g.restore();
+        UI.text(sp.name, ax + 100, pb + 40, { size: 24, weight: '700', color: '#0b3a54', shadow: false, ink: true });
+        const mg = Save.tankMaxGrow(f);
+        chip(ax + 100 + UI.measure(sp.name, 24, '700') + 12, pb + 26, dead ? '已死亡' : (mg > 0 ? '增重 +' + Math.round(f.grow * 100) + '% / ' + Math.round(mg * 100) + '%' : '已达极限体重'),
+          dead ? 'rgba(224,75,61,.13)' : 'rgba(11,107,144,.13)', dead ? 'rgba(224,75,61,.45)' : 'rgba(11,107,144,.45)', dead ? C.bad : '#0a6b8f', 16);
+        UI.text(Save.tankKg(f).toFixed(2) + ' kg', ax + 100, pb + 68, { size: 17, color: '#2a6a8a', shadow: false, ink: true });
+        if (dead) UI.text('饱食归零后 24 小时 · 只能捞出当臭鱼', ax + 180, pb + 68, { size: 17, weight: '600', color: '#a4443a', shadow: false, ink: true });
         else {
-          UI.button(ax + aw - bw * 2 - 26, by, bw, 46, '投喂 · ' + need + ' 粮', 'jade', actFeed, { size: 19 });
-          UI.button(ax + aw - bw - 14, by, bw, 46, '出售 +' + Save.tankPrice(f), 'fire', actSell, { size: 19 });
+          const mx = Save.tankFeedSecs(f), r = Math.max(0, Math.min(1, f.sat / mx));
+          UI.text(f.sat > 0 ? '饱食 ' + fmtT(f.sat) : '饥饿 ' + fmtT(-f.sat), ax + 180, pb + 68, { size: 17, weight: '700', color: f.sat > 0 ? '#1f7a5a' : '#b0483c', shadow: false, ink: true });
+          UI.lineBar(ax + 300, pb + 59, 260, r, { h: 18, bob: 7, jade: f.sat > 0 });
+        }
+        const bw = 170, by = pb + 104;
+        if (dead) glassBtn(ax + aw - bw - 24, by, bw + 8, 46, '捞出 · +' + Save.rotPrice(f.id), actRot, { icon: 'fish', tone: 'fire', size: 18 });
+        else {
+          glassBtn(ax + aw - bw * 2 - 36, by, bw, 46, '投喂 · ' + Save.tankNeed(f) + ' 粮', actFeed, { art: 'feed', tone: 'jade', size: 18, isz: 22 });
+          glassBtn(ax + aw - bw - 24, by, bw, 46, '出售 +' + Save.tankPrice(f), actSell, { art: 'coin', tone: 'fire', size: 18, isz: 24 });
         }
       } else {
-        UI.panel(ax, pb, aw, 158, { r: 18 });
-        UI.text('选中右侧的鱼', ax + 24, pb + 40, { size: SZ.body, color: '#0b3a54', weight: '700' });
-        UI.text('投喂让它变肥，出售换金币', ax + 24, pb + 76, { size: SZ.label, color: '#2a6a8a' });
-        UI.text('断粮超过 24 小时会死亡', ax + 24, pb + 108, { size: SZ.cap, color: '#b06a12' });
+        UI.icon('fish', ax + 54, pb + 79, 46, 'rgba(23,135,201,.5)');
+        UI.text('选一条鱼看看', ax + 100, pb + 60, { size: SZ.body, color: '#0b3a54', weight: '700', shadow: false });
+        UI.text('投喂可增重（最多 +35%，不超过品种极限体重）· 断粮 24 小时死亡', ax + 100, pb + 94, { size: 17, color: '#5b8aa5', shadow: false });
       }
-      // 全部投喂（放在列表下方左侧，避免和操作栏重叠）
-      UI.button(px + 10, py + ph + 8, pw - 20, 44, '全部投喂', 'blue', actFeedAll, { size: 18 });
+      // 列表下方：水箱被动收益领取 + 全部投喂
+      const inc = Math.floor(Save.d.tank.inc || 0);
+      if (inc >= 1) {
+        const half = (pw - 30) / 2;
+        glassBtn(px + 10, py + ph + 8, half, 44, '领取 +' + inc, actClaimInc, { art: 'coin', tone: 'fire', size: 17, isz: 22 });
+        glassBtn(px + 20 + half, py + ph + 8, half, 44, '全部投喂', actFeedAll, { art: 'feed', tone: 'jade', size: 17, isz: 22 });
+      } else glassBtn(px + 10, py + ph + 8, pw - 20, 44, '全部投喂', actFeedAll, { art: 'feed', tone: 'jade', size: 18, isz: 22 });
     }
 
     function enter() {
       Save.tankTick();   // 离线消化
-      refresh(); UI.dirty();
+      refresh(); if (typeof Tutorial !== 'undefined') Tutorial.sys('tank'); UI.dirty();
     }
     function exit() { }
     function resize(w, h) { camera.aspect = w / h; camera.updateProjectionMatrix(); }

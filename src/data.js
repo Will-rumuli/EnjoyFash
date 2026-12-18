@@ -88,12 +88,12 @@ const Data = (() => {
   const BAITS = [
     { id: 'worm', name: '蚯蚓', price: 20, boost: 1.4, desc: '活饵，稀有鱼出现率 ×1.4' },
     { id: 'sweet', name: '香饵', price: 70, boost: 2.0, desc: '窝料，稀有鱼出现率 ×2.0' },
-    { id: 'secret', name: '秘制饵', price: 160, boost: 3.0, desc: '独门配方，稀有鱼出现率 ×3.0' }];
+    { id: 'secret', name: '秘制饵', price: 280, boost: 2.2, desc: '独门配方，稀有鱼出现率 ×2.2' }];
   const ITEMS = [
-    { id: 'energy', name: '体力饮料', price: 600, desc: '立刻恢复 30 点体力' },
-    { id: 'hourglass', name: '沙漏', price: 600, desc: '摸鱼本局时间 +45 秒' },
-    { id: 'refill', name: '体力补满', gem: 10, desc: '消耗钻石，体力立刻补满' },
-    { id: 'feed', name: '鱼粮', price: 18, desc: '水族箱投喂，一份约够小鱼吃一天' }];
+    { id: 'energy', name: '体力饮料', price: 900, desc: '立刻恢复 30 点体力' },
+    { id: 'hourglass', name: '沙漏', price: 240, desc: '摸鱼每关时间 +45 秒' },
+    { id: 'refill', name: '体力补满', gem: 18, desc: '消耗钻石，体力立刻补满' },
+    { id: 'feed', name: '鱼粮', price: 3, desc: '水族箱投喂，按体重每次消耗 1~3 份' }];
 
   // single-use fishing gear for 浅水垂钓: pick one in the round slot, tap to use (durations in seconds)
   const GEAR = [
@@ -119,7 +119,11 @@ const Data = (() => {
   // 水族箱：默认 10 条，每次扩容 +5 条，价格随容量递增
   const TANK = { cap0: 10, step: 5, capMax: 30, capCost: cap => Math.round(600 * Math.pow(1.7, Math.max(0, (cap - 10) / 5))) };
   // infinite: 测试开关，true 时购买/修复不扣货币（正式版必须为 false）
-  const CFG = { energyMax: 100, energyRegenSec: 360, costA: 10, costB: 15, timeA: 180, timeB: 600, penaltyMouse: 5, infinite: false };  return { FISH, byId, RARITY, RODS, HOOKS, BAITS, ITEMS, GEAR, SCENES, TANK, byScene: SCENES.reduce((m, s) => { m[s.id] = s; return m; }, {}), byGear: GEAR.reduce((m, g) => { m[g.id] = g; return m; }, {}), CFG };
+  const CFG = {
+    voyageEnabled: true,
+    energyMax: 100, energyRegenSec: 240, costA: 10, costB: 15, timeA: 180, timeB: 600, penaltyMouse: 5, infinite: false
+  };
+  return { FISH, byId, RARITY, RODS, HOOKS, BAITS, ITEMS, GEAR, SCENES, TANK, byScene: SCENES.reduce((m, s) => { m[s.id] = s; return m; }, {}), byGear: GEAR.reduce((m, g) => { m[g.id] = g; return m; }, {}), CFG };
 })();
 
 // 微信小游戏：模块作用域内声明不会自动全局，这里显式挂到 GameGlobal 供其他源文件按原有顺序访问

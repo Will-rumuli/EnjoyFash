@@ -2,6 +2,9 @@
   "deviceOrientation": "landscape",
   "showStatusBar": false,
   "openDataContext": "openDataContext",
+  "subpackages": [
+    { "name": "prologue", "root": "prologue" }
+  ],
   "networkTimeout": {
     "request": 10000
   }

@@ -127,7 +127,7 @@ const Trees = (() => {
       if (depth > 0) for (const k of [2, 3, 4]) { const d2 = new V3(dir.x + (R() - .5) * 1.4, dir.y * .6 + .25 + R() * .3, dir.z + (R() - .5) * 1.4).normalize(); branch(pts[k], d2, L * (.5 - .06 * k + .1 * R()), rad[k] * .6, depth - 1); }
     };
     const nb = o.branches || 8;
-    for (let b = 0; b < nb; b++) { const t = lerp(.38, .98, b / (nb - 1)), idx = Math.min(TN, Math.round(t * TN)), az = b * 2.399 + R() * .4, el = lerp(1.15, .55, t) + (R() - .5) * .2; const dir = new V3(Math.cos(az) * Math.sin(el), Math.cos(el), Math.sin(az) * Math.sin(el)); branch(tp[idx], dir, H * (.3 + .2 * (1 - t)) * (.8 + .4 * R()), tr[idx] * .62, 1); }
+    for (let b = 0; b < nb; b++) { const t = lerp(.38, .98, b / (nb - 1)), idx = Math.min(TN, Math.round(t * TN)), az = b * 2.399 + R() * .4, el = lerp(1.15, .55, t) + (R() - .5) * .2; const dir = new V3(Math.cos(az) * Math.sin(el), Math.cos(el), Math.sin(az) * Math.sin(el)); branch(tp[idx], dir, H * (.3 + .2 * (1 - t)) * (.8 + .4 * R()), tr[idx] * .62, o.sparse ? 0 : 1); }
     branch(tp[TN], new V3(.1, 1, .05).normalize(), H * .22, tr[TN] * .7, 1);
     const ctr = new V3(); for (const p of anchors) ctr.add(p); ctr.multiplyScalar(1 / anchors.length); const crownR = H * .46;
     for (let i = 0; i < cards; i++) {
@@ -144,11 +144,11 @@ const Trees = (() => {
   // ---------- palm ----------
   function palm(seed, o = {}) {
     const R = PG.rng(seed), H = o.h || 6 + R() * 3, wood = acc(), fr = acc(), TN = 12, tp = [], tr = [], bend = new V3(Math.cos(seed * 2.1), 0, Math.sin(seed * 2.1)).multiplyScalar(.9 + R() * 1.2);
-    for (let i = 0; i <= TN; i++) { const t = i / TN; tp.push(new V3(bend.x * t * t * H * .22, t * H, bend.z * t * t * H * .22)); tr.push((.17 + .09 * Math.pow(1 - t, 3) + .12 * Math.pow(1 - t, 12)) * (1 + .04 * Math.sin(i * 3))); }
+    for (let i = 0; i <= TN; i++) { const t = i / TN; tp.push(o.lean ? new V3(.18 * Math.sin(t * 4.8 + seed) * t, t * H, o.lean * H * t * (1.52 - .52 * t)) : new V3(bend.x * t * t * H * .22, t * H, bend.z * t * t * H * .22)); tr.push((.17 + .09 * Math.pow(1 - t, 3) + .12 * Math.pow(1 - t, 12)) * (1 + .04 * Math.sin(i * 3))); }
     tube(wood, tp, tr, 10, H, 0);
     const top = tp[TN].clone(), nf = o.fronds || 14;
     for (let f = 0; f < nf; f++) {
-      const az = f * 2.399 + R() * .3, e = lerp(.95, -.1, f / nf) + (R() - .5) * .2, L = 2.5 + R() * .9, arch = .35 + R() * .3, dr = .45 + R() * .5, h = new V3(Math.cos(az), 0, Math.sin(az)), side = new V3(-Math.sin(az), 0, Math.cos(az)), NU = 14, base = fr.p.length / 3, WF = .78 + R() * .2;
+      const az = f * 2.399 + R() * .3, e = lerp(.95, -.1, f / nf) + (R() - .5) * .2, L = 2.5 + R() * .9, arch = .35 + R() * .3, dr = .45 + R() * .5, h = new V3(Math.cos(az), 0, Math.sin(az)), side = new V3(-Math.sin(az), 0, Math.cos(az)), NU = o.steps || 14, base = fr.p.length / 3, WF = .78 + R() * .2;
       for (let iu = 0; iu <= NU; iu++) { const u = iu / NU, P = top.clone().addScaledVector(h, u * L * Math.cos(Math.max(0, e))).add(new V3(0, Math.sin(e) * u * L * .6 + Math.sin(u * Math.PI * .55) * arch * L * .35 - dr * u * u * L * .5, 0));
         const wdt = WF * (.35 + .65 * Math.sin(Math.min(1, u * 1.15 + .12) * Math.PI * .9));
         for (const v of [-1, 0, 1]) { fr.p.push(P.x + side.x * v * wdt, P.y + side.y * v * wdt - Math.abs(v) * wdt * .42 * (.4 + u), P.z + side.z * v * wdt); fr.uv.push(v * .5 + .5, u); fr.s.push(1.0 + .25 * u, f * .13, .4 + u * u); } }

@@ -4,7 +4,10 @@
 // 云开发不可用（未开通 / 非微信环境）时全部降级为本地存档，不影响游戏。
 const Cloud = (() => {
   const ENV = 'cloud1-8guxjbh57d5433c8';   // 云环境 ID；留空使用默认环境（需在微信开发者工具中开通云开发）
-  const st = { ok: false, on: false, mode: (typeof Save !== 'undefined' && Save.current() === 'account') ? 'account' : 'guest', hasSave: false, pending: false, healed: false, newFn: false, ver: 0, warned: false, openid: '', uuid: '', nick: '', avatar: '', img: null, cloud: null, dataAt: 0, err: '', inited: false };
+  const st = { ok: false, on: false, mode: (typeof Save !== 'undefined' && Save.current() === 'account') ? 'account' : 'guest', hasSave: false, pending: false, healed: false, newFn: false, ver: 0, warned: false, openid: '', uuid: '', nick: '', avatar: '', img: null, cloud: null, dataAt: 0, skew: 0, err: '', inited: false };
+  // 用云函数返回的 serverNow 校准本机时间：Cloud.now() 供每日任务/签到/体力等防改时间逻辑使用
+  const noteServer = r => { if (r && typeof r.serverNow === 'number') st.skew = r.serverNow - Date.now(); };
+  const cloudNow = () => Date.now() + st.skew;
   // 已部署的云函数必须带 ver:3（写库校验 + 重复文档合并 + 以数据库真实内容回包）。
   // 低于这个版本说明云端还是旧函数：它的回包不可信，绝不能用它覆盖本机存档。
   const FN_VER = 3;
@@ -30,9 +33,9 @@ const Cloud = (() => {
   const canonMap = v => { const o = {}; if (v && typeof v === 'object') Object.keys(v).sort().forEach(k => { o[k] = canon(v[k]); }); return o; };
   // 关键字段清单：所有玩家资产与进度字段都要参与“云端是否真落库”的判定。
   // 只比 coins/gems/lv/broken/inv 时，云函数丢 baits/items/ownRods/q/diary 等字段会被误判成已同步。
-  const FIELDS = ['coins', 'gems', 'lv', 'exp', 'energy', 'broken', 'inv', 'baits', 'items', 'ownRods', 'ownHooks', 'rod', 'hook', 'q', 'diary', 'rec', 'seen', 'best'];
+  const FIELDS = ['name', 'coins', 'gems', 'lv', 'exp', 'energy', 'energyAt', 'broken', 'inv', 'caught', 'baits', 'bait', 'items', 'ownRods', 'ownHooks', 'rod', 'hook', 'sign', 'bestLv', 'q', 'diary', 'rec', 'seen', 'best', 'tank', 'rot', 'tune', 'tut'];
   // 映射类字段缺失一律视为空表（云端旧档可能整个字段都没有），其余字段缺失视为 null
-  const MAPS = { broken: 1, inv: 1, baits: 1, items: 1, q: 1, rec: 1, seen: 1, best: 1 };
+  const MAPS = { broken: 1, inv: 1, caught: 1, baits: 1, items: 1, q: 1, rec: 1, seen: 1, best: 1, tank: 1, rot: 1, tut: 1 };
   const sigOf = o => FIELDS.map(k => (MAPS[k] ? canonMap(o && o[k]) : canon(o && o[k])));
   const sig = o => JSON.stringify(sigOf(o));
   const sameSave = (a, b) => !!a && !!b && sig(a) === sig(b);
@@ -96,6 +99,7 @@ const Cloud = (() => {
     if (!isWx || !init()) return Promise.resolve(false);
     return call('login', {}).then(r => {
       if (!r || !r.ok) return false;
+      noteServer(r);
       // 旧版云函数按设备时间比较并丢弃客户端写入，会表现为“修好的鱼竿重新登录又变坏”。
       // 新版云函数会返回服务端时间 serverNow，缺失就说明还没重新部署。
       st.newFn = typeof r.serverNow === 'number';
@@ -103,7 +107,7 @@ const Cloud = (() => {
       if (!st.newFn) console.warn('[Cloud] 云函数仍是旧版本：请右键 cloudfunctions/player → 上传并部署（云端安装依赖）');
       else if (st.ver < FN_VER) {
         console.warn('[Cloud] 云函数版本过旧 (ver=' + st.ver + ')：请右键 cloudfunctions/player → 上传并部署（云端安装依赖），否则云端存档会倒灌覆盖本机修复');
-        if (typeof UI !== 'undefined' && !st.warned) { st.warned = true; UI.pushToast('云函数未更新，已改用本机存档', '#ffd89a'); }
+        if (typeof UI !== 'undefined' && !st.warned) { st.warned = true; UI.pushToast('云函数未更新，已改用本机存档', '#cdefff'); }
       }
       st.openid = r.openid || ''; st.uuid = r.uuid || '';
       st.nick = BAD_NICK[r.nick] ? '' : (r.nick || '');
@@ -117,8 +121,8 @@ const Cloud = (() => {
         const local = curAcct ? Save.accountAt(st.uuid) : null;
         const pend = curAcct && !!local && Save.hasPending(st.uuid);
         if (Save.current() === 'guest' && Save.hasGuestProgress()) { st.mode = 'guest'; st.pending = true; }
-        else if (pend) {
-          // 本机有还没成功上传的改动（断网/杀进程）：以本机为准，立即补传
+        else if (pend && !(st.dataAt > ((local && local.updatedAt) || 0))) {
+          // 本机有还没成功上传的改动（断网/杀进程），且云端没有比本机更新的上传：以本机为准，立即补传
           Save.useAccount(st.uuid, null); st.mode = 'account'; push();
         } else {
           // 其余情况一律以云端为准：包括旧版本升级上来的本机档，不再用设备时间做任何比较
@@ -148,6 +152,7 @@ const Cloud = (() => {
     if (!st.ok) return Promise.resolve(false);
     return call('login', {}).then(r => {
       if (!r || !r.ok || !r.uuid) return false;
+      noteServer(r);
       st.uuid = r.uuid; st.openid = r.openid || st.openid;
       st.hasSave = r.hasSave === undefined ? !!r.data : !!r.hasSave;
       st.cloud = r.data || null; st.dataAt = r.dataAt || 0;
@@ -176,8 +181,10 @@ const Cloud = (() => {
         if (typeof UI !== 'undefined') UI.dirty();
         finish(true);
       };
-      // 本机这个账号还有没成功上传的改动：先以本机为准补传，避免新内容被云端旧档覆盖
-      if (Save.hasPending(st.uuid) && Save.accountAt(st.uuid)) { useLocal(); return true; }
+      // 本机这个账号还有没成功上传的改动：只有云端没有比本机更新的上传时才以本机为准补传，
+      // 否则（另一台设备已上传新进度）采用云端，避免旧的待上传本地档倒灌覆盖新云档
+      const loc = Save.accountAt(st.uuid);
+      if (Save.hasPending(st.uuid) && loc && !(st.dataAt > (loc.updatedAt || 0))) { useLocal(); return true; }
       // 云函数还是旧版：它可能根本没保存上传内容，此时只能用本机账号档，绝不能让云端覆盖
       if ((!st.newFn || st.ver < FN_VER) && Save.accountAt(st.uuid)) { useLocal(); return true; }
       // 云端时间戳被判定为脏数据（服务端已钳到 now）：此时云端内容不可信，以本机为准
@@ -185,7 +192,7 @@ const Cloud = (() => {
       if (fresh && st.ok) {
         // 排在所有待上传之后，保证刚修好的数据已经写进云端再读取
         pushChain.then(() => call('login', {})).then(r => {
-          if (r && r.ok && r.data && typeof r.serverNow === 'number') { if (typeof r.ver === 'number') st.ver = r.ver; st.hasSave = true; st.cloud = r.data; st.dataAt = r.dataAt || 0; apply(); }
+          if (r && r.ok && r.data && typeof r.serverNow === 'number') { noteServer(r); if (typeof r.ver === 'number') st.ver = r.ver; st.hasSave = true; st.cloud = r.data; st.dataAt = r.dataAt || 0; apply(); }
           else if (Save.accountAt(st.uuid)) useLocal();
           else apply();
         }).catch(() => { if (Save.accountAt(st.uuid)) useLocal(); else apply(); });
@@ -263,6 +270,7 @@ const Cloud = (() => {
     if (!st.ok) { finish(); return; }
     call('login', {}).then(r => {
       if (r && r.ok) {
+        noteServer(r);
         if (r.uuid) st.uuid = r.uuid;
         const nick = BAD_NICK[r.nick] ? '' : (r.nick || '');
         if (!st.nick && nick) { st.nick = nick; st.avatar = r.avatar || ''; }
@@ -485,6 +493,8 @@ const Cloud = (() => {
 
   return {
     boot, login, arm, touch, push, flushNow, hideButton, logout, adopt, bindGuest, startFresh, hasCloudSave,
+    cloudSave: () => st.cloud,
+    now: cloudNow,
     pendingAdopt: () => st.pending,
     pickAvatar, setProfile,
     logged: () => st.mode === 'account',

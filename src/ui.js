@@ -1,9 +1,9 @@
 'use strict';
 // ui.js — cinematic HUD/menu toolkit: Canvas2D → one texture composited over the 3D view (WeChat compatible).
-// Visual language: bright sky-blue glass, hairline borders, wide-tracked small caps, one warm accent. Logical height 720.
+// Visual language: bright sky-blue glass, hairline borders, wide-tracked small caps, one deep-sea accent. Logical height 720.
 const UI = (() => {
   const FONT = '"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Helvetica Neue",Arial,sans-serif';
-  // 「渔火」设计系统（亮色版）：清爽天蓝底 + 渔火橙金主色 + 青瓷成功态 + 珊瑚红警示 + 天青辅助
+  // 「潮汐」设计系统（亮色版）：清爽天蓝底 + 深海青主色 + 青瓷成功态 + 珊瑚红警示 + 天青辅助
   const C = {
     // 底色 / 玻璃：浅色主调，保证审核要求的「明亮清晰」
     n0: '#eef7fd', n1: '#e2f1fb', n2: '#d3e9f8', n3: '#bfdff4',
@@ -11,10 +11,10 @@ const UI = (() => {
     line: 'rgba(12,52,78,.16)', lineHi: 'rgba(12,52,78,.34)',
     // 文字三级：深蓝墨色（浅底上对比强）
     text: '#10324a', dim: 'rgba(16,50,74,.8)', faint: 'rgba(16,50,74,.68)',
-    // 语义色：橙金做强调，其余同色系加深，浅底上依然醒目
-    fire: '#e8871c', fire2: '#ff9a3c', jade: '#0fa88c', coral: '#e04b3d', sky: '#1787c9', violet: '#7357c8',
+    // 语义色：深海青做强调（替代原橙金），其余同色系加深，浅底上依然醒目
+    fire: '#0b6b90', fire2: '#4cc1e6', jade: '#0fa88c', coral: '#e04b3d', sky: '#1787c9', violet: '#7357c8',
     // 旧 key 保留为别名，避免散落在各面板里的老调用失效
-    accent: '#e8871c', accentD: '#c9761a', teal: '#1787c9', good: '#0fa88c', bad: '#e04b3d', ink: '#0c2438'
+    accent: '#0b6b90', accentD: '#08506b', teal: '#1787c9', good: '#0fa88c', bad: '#e04b3d', ink: '#0c2438'
   };
   // 6 级字阶（逻辑 px，基准高 720）。整体放大一档：最小 17，真机上清晰可读
   const SIZE = { display: 54, title: 36, head: 27, body: 23, label: 19, cap: 17 };
@@ -36,16 +36,26 @@ const UI = (() => {
     const cap = Math.min(maxTex || 4096, 2880);
     k = ph / H; let cw = Math.round(W * k); if (cw > cap) { k = cap / W; cw = Math.round(cap); ph = Math.round(H * k); }
     // 尺寸没变就只更新纹理标记，不重设画布、更不 dispose 纹理：dispose 会让 UI 叠层在重新上传前短暂消失，表现就是闪一下
-    if (canvas.width !== cw || canvas.height !== ph) { canvas.width = cw; canvas.height = ph; }
+    if (canvas.width !== cw || canvas.height !== ph) { tex.dispose(); canvas.width = cw; canvas.height = ph; }
     tex.needsUpdate = true; dirty = true;
     // 微信右上角胶囊区域：把顶部 UI 让开，避免被系统按钮遮挡；再叠加安全区兜底（刘海/挖孔/手势条）
-    U.safeR = 0; U.safeT = 0; U.safeW = 0; U.safeB = 0; U.safeL = 0;
+    U.safeR = 0; U.safeT = 0; U.safeW = 0; U.safeB = 0; U.safeL = 0; U.gameButtonW = 0;
+    // 胶囊左边还有一枚「游戏圈」小图标：它不在 getMenuButtonBoundingClientRect 的返回值里，
+    // 只按胶囊留白时右上角的药丸/按钮会被它压住（iPhone 上尤其明显），这里额外多留一段
+    const GAMEPAD = 48;
     const mr = Platform.menuRect && Platform.menuRect();
     if (mr && mr.width > 0) {
+      U.gameButtonW = ((mr.height || 32) + 8) / cssK;
       U.safeW = (mr.width + 16) / cssK;
-      U.safeR = (screen.w - mr.left) / cssK + 10;
+      U.safeR = (screen.w - mr.left) / cssK + 10 + GAMEPAD / cssK;
       U.safeT = mr.bottom / cssK + 12;
+    } else {
+      // 拿不到胶囊信息（开发者工具、部分机型刚启动时）：按微信默认胶囊（约 96×32 CSS + 右边距）预留，
+      // 否则 safeR=0，右上角按钮会被系统「返回/更多」盖住，点不到
+      U.gameButtonW = 40 / cssK; U.safeW = 96 / cssK; U.safeR = (104 + GAMEPAD) / cssK; U.safeT = 44 / cssK;
     }
+    // 胶囊兜底下限：无论上面各来源给出什么值，右上角至少给「游戏圈图标 + 胶囊」留出空间
+    U.safeR = Math.max(U.safeR, (104 + GAMEPAD) / cssK);
     try {
       if (Platform.isWx && wx.getWindowInfo) {
         const wi = wx.getWindowInfo(), sa = wi && wi.safeArea;
@@ -87,6 +97,7 @@ const UI = (() => {
   U.begin = () => { ctx.setTransform(k, 0, 0, k, 0, 0); ctx.clearRect(0, 0, W, H); regions = []; sharedOv = null; ctx.textBaseline = 'middle'; ctx.globalAlpha = 1; };
   U.end = () => { tex.needsUpdate = true; dirty = false; };
   U.isDirty = () => dirty;
+  U.resetInput = () => { regions = []; active = {}; dirty = true; };
   // 手指是否正按在 UI 上（滑动中）：主循环据此把 UI 提到 60fps；
   // 标记为 __passive 的区域（如好友榜滚动列表）只转发触摸、不要求重绘 UI 画布。
   U.isActive = () => { for (const id in active) if (active[id] && !active[id].r.__passive) return true; return false; };
@@ -109,16 +120,49 @@ const UI = (() => {
   U.fillRR = (x, y, w, h, r, fill, stroke, lw = 1.5) => { U.rr(x, y, w, h, r); ctx.fillStyle = fill; ctx.fill(); if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); } };
   U.vgrad = (y, h, a, b) => { const g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, a); g.addColorStop(1, b); return g; };
   // text with optional letter tracking (ls, px); manual per-glyph so it works without ctx.letterSpacing
+  // o.ink：按字形墨迹上下居中（数字用 textBaseline:'middle' 会整体偏低，和图标并排时最明显）
+  // 度量来源分两级：
+  // 1) 正常机型用 actualBoundingBox*（注意必须先切到 alphabetic 再量，否则量到的是半高、补偿算成 0）；
+  // 2) 微信 iOS 偶尔把 actualBoundingBox* 返回 0/undefined，这时改为「真实绘一次数字再扫像素」量墨迹——
+  //    不依赖任何系统文本度量，Android / iOS 得到的补偿量都和本机字体一致。
+  const inkCache = {};
+  const inkOf = (s, px, wt) => {
+    const key = px + ':' + wt;
+    if (inkCache[key] !== undefined) return inkCache[key];
+    let off = px * .357;
+    try {
+      const c = Platform.createCanvas(Math.ceil(px * 2), Math.ceil(px * 2.6)), g2 = c.getContext('2d'), base = Math.round(px * 1.7);
+      g2.font = font(px, wt); g2.textBaseline = 'alphabetic'; g2.textAlign = 'left'; g2.fillStyle = '#000';
+      g2.fillText('0123456789/×∞', 2, base);
+      const im = g2.getImageData(0, 0, c.width, c.height).data;
+      let top = c.height, bot = -1;
+      for (let yy = 0; yy < c.height; yy++) for (let xx = 0; xx < c.width; xx++) {
+        if (im[(yy * c.width + xx) * 4 + 3] > 24) { if (yy < top) top = yy; if (yy > bot) bot = yy; }
+      }
+      if (bot > top) off = base - (top + bot + 1) / 2;   // 基线到墨迹中点的距离
+    } catch (e) { }
+    return inkCache[key] = off;
+  };
   U.text = (s, x, y, o = {}) => {
     const wt = o.weight === '800' || o.weight === '900' ? '700' : (o.weight || '500'), raw = o.size || 24;
-    setFont(font(fs(raw), wt)); ctx.textBaseline = o.base || 'middle'; const al = o.align || 'left', ls = o.ls || 0;
+    setFont(font(fs(raw), wt)); const al = o.align || 'left', ls = o.ls || 0;
+    let px = fs(raw);
+    if (o.ink) {
+      ctx.textBaseline = 'alphabetic';
+      const m = ctx.measureText(s), asc = m.actualBoundingBoxAscent, desc = m.actualBoundingBoxDescent;
+      const ok = typeof asc === 'number' && typeof desc === 'number' && asc > px * .3 && asc < px * 1.5 && Math.abs(desc) < px * .5;
+      y += ok ? (asc - desc) / 2 : inkOf(s, px, wt);
+    } else ctx.textBaseline = o.base || 'middle';
     let cx = x; if (ls) { let w = 0; for (const ch of s) w += ctx.measureText(ch).width + ls; w -= ls; cx = al === 'center' ? x - w / 2 : al === 'right' ? x - w : x; }
     const pass = (fn) => { if (ls) { ctx.textAlign = 'left'; let px = cx; for (const ch of s) { fn(ch, px, y); px += ctx.measureText(ch).width + ls; } } else { ctx.textAlign = al; fn(s, x, y); } };
     if (o.shadow !== false && (o.shadow || raw >= 30)) { ctx.fillStyle = 'rgba(255,255,255,.55)'; pass((t, px, py) => ctx.fillText(t, px, py + 2)); }
     // 描边（调用方传入 stroke/sw）：叠在 3D 画面上时保证文字轮廓清晰
     if (o.stroke) { ctx.strokeStyle = o.stroke; ctx.lineWidth = o.sw || 4; ctx.lineJoin = 'round'; pass((t, px, py) => ctx.strokeText(t, px, py)); }
     ctx.fillStyle = o.color || C.text; pass((t, px, py) => ctx.fillText(t, px, py));
-  };  U.measure = (s, size, weight) => { setFont(font(fs(size), weight)); return ctx.measureText(s).width; };
+  };
+  // 量宽必须和 U.text 用同一套字重映射（800 → 700），否则预留宽度偏大，胶囊里数字和加号之间会多出一段空隙
+  const wtOf = weight => weight === '800' || weight === '900' ? '700' : (weight || '500');
+  U.measure = (s, size, weight) => { setFont(font(fs(size), wtOf(weight))); return ctx.measureText(s).width; };
   // 中文折行禁则：闭合标点不能落在行首（否则会出现「。」孤零零掉到第二行），起始标点不能留在行尾
   const NO_HEAD = '，。、；：！？）】》」』”’…·,.;:!?)]}%';
   const NO_TAIL = '（【《「『“‘([{';
@@ -145,14 +189,14 @@ const UI = (() => {
     U.rr(x, y, w, h, r); ctx.fillStyle = U.vgrad(y, h, o.top || '#a6d7ee', o.bot || '#78b4d7'); ctx.fill();
     ctx.fillStyle = U.vgrad(y, 90, 'rgba(255,255,255,.26)', 'rgba(255,255,255,0)'); ctx.fill();
     U.rr(x, y, w, h, r); ctx.strokeStyle = 'rgba(255,255,255,.62)'; ctx.lineWidth = 2; ctx.stroke();
-    // 顶部中央一道渐隐的渔火高光，让面板有「被灯照到」的层次
-    const g = ctx.createLinearGradient(x, 0, x + w, 0); g.addColorStop(0, 'rgba(232,135,28,0)'); g.addColorStop(.5, 'rgba(232,135,28,.5)'); g.addColorStop(1, 'rgba(232,135,28,0)');
+    // 顶部中央一道渐隐的冷光高光，让面板有「被海面反光照到」的层次
+    const g = ctx.createLinearGradient(x, 0, x + w, 0); g.addColorStop(0, 'rgba(120,209,240,0)'); g.addColorStop(.5, 'rgba(120,209,240,.55)'); g.addColorStop(1, 'rgba(120,209,240,0)');
     ctx.fillStyle = g; ctx.fillRect(x + r, y, w - r * 2, 2);
   };
-  // panel title: 标题 + 一道短渔火线（原来的 ribbon）
+  // panel title: 标题 + 一道短冷光线（原来的 ribbon）
   U.ribbon = (cx, y, label) => { U.text(label, cx, y + 54, { size: SIZE.title, weight: '700', ls: 4, align: 'center' }); ctx.fillStyle = C.fire; ctx.fillRect(cx - 18, y + 80, 36, 2); };
-  // 卡片：默认发丝边；选中态用渔火描边 + 轻微内发光（不再用天青）
-  U.card = (x, y, w, h, sel, r = 14) => { U.rr(x, y, w, h, r); ctx.fillStyle = sel ? '#fff0d6' : '#e9f6ff'; ctx.fill(); U.rr(x, y, w, h, r); ctx.strokeStyle = sel ? 'rgba(232,135,28,.95)' : 'rgba(9,44,66,.3)'; ctx.lineWidth = sel ? 2 : 1.4; ctx.stroke(); };
+  // 卡片：默认发丝边；选中态用主色描边 + 轻微内发光（不再用天青）
+  U.card = (x, y, w, h, sel, r = 14) => { U.rr(x, y, w, h, r); ctx.fillStyle = sel ? '#d4effc' : '#e9f6ff'; ctx.fill(); U.rr(x, y, w, h, r); ctx.strokeStyle = sel ? 'rgba(11,107,144,.95)' : 'rgba(9,44,66,.3)'; ctx.lineWidth = sel ? 2 : 1.4; ctx.stroke(); };
   U.hair = (x1, y1, x2, y2, col) => { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.strokeStyle = col || C.line; ctx.lineWidth = 1; ctx.stroke(); };
   // 面板安全区矩形：避开微信右上角胶囊、刘海与底部手势条，左右各留 16 逻辑 px
   U.panelRect = (maxW = 1180) => {
@@ -173,10 +217,10 @@ const UI = (() => {
     ctx.fillStyle = C.coral; ctx.fillRect(bx - br, cy - br, br * 2, br * .84); ctx.fillRect(bx - br, cy + br * .18, br * 2, br);
     ctx.restore();
     ctx.beginPath(); ctx.moveTo(bx, cy - br); ctx.lineTo(bx, cy - br - h * .22); ctx.strokeStyle = 'rgba(16,50,74,.5)'; ctx.lineWidth = 1.5; ctx.stroke();
-    if (r > .02 && r < 1) { ctx.beginPath(); ctx.arc(bx, cy, br * 1.5, 0, 6.3); ctx.fillStyle = 'rgba(232,135,28,.2)'; ctx.fill(); }
+    if (r > .02 && r < 1) { ctx.beginPath(); ctx.arc(bx, cy, br * 1.5, 0, 6.3); ctx.fillStyle = 'rgba(11,107,144,.2)'; ctx.fill(); }
   };
   // buttons: [上色, 下色, 文字色, 描边色, 底部托色(有则画成有厚度的按钮)]
-  const STY = { fire: ['#ffc76a', '#f58f3a', '#2a1503', 'rgba(255,255,255,.55)', '#b05a16'], jade: ['#7fe2cb', '#3fa892', '#04261f', 'rgba(255,255,255,.5)', '#237463'], blue: ['rgba(23,135,201,.16)', 'rgba(23,135,201,.1)', '#0b5b86', 'rgba(23,135,201,.55)'], good: ['#7fe2cb', '#3fa892', '#04261f', 'rgba(255,255,255,.5)', '#237463'], danger: ['#ff8a7e', '#d24a3e', '#ffffff', 'rgba(255,200,190,.5)', '#8e2a22'], ghost: ['rgba(16,50,74,.08)', 'rgba(16,50,74,.05)', '#10324a', 'rgba(16,50,74,.3)'], dim: ['rgba(16,50,74,.05)', 'rgba(16,50,74,.03)', 'rgba(16,50,74,.5)', 'rgba(16,50,74,.18)'] };
+  const STY = { fire: ['#3fb8dd', '#075d82', '#ffffff', 'rgba(255,255,255,.62)', '#053f5a'], jade: ['#7fe2cb', '#3fa892', '#04261f', 'rgba(255,255,255,.5)', '#237463'], blue: ['rgba(23,135,201,.16)', 'rgba(23,135,201,.1)', '#0b5b86', 'rgba(23,135,201,.55)'], good: ['#7fe2cb', '#3fa892', '#04261f', 'rgba(255,255,255,.5)', '#237463'], danger: ['#ff8a7e', '#d24a3e', '#ffffff', 'rgba(255,200,190,.5)', '#8e2a22'], ghost: ['rgba(16,50,74,.08)', 'rgba(16,50,74,.05)', '#10324a', 'rgba(16,50,74,.3)'], dim: ['rgba(16,50,74,.05)', 'rgba(16,50,74,.03)', 'rgba(16,50,74,.5)', 'rgba(16,50,74,.18)'] };
   const ALIAS = { primary: 'fire', orange: 'fire', white: 'ghost', green: 'jade', red: 'danger', gray: 'dim', active: 'blue' };
   U.button = (x, y, w, h, label, style, tap, o = {}) => {
     const s = STY[ALIAS[style] || style] || STY.ghost, pr = o.id && U.pressed(o.id), r = o.r !== undefined ? o.r : 14, lip = o.lip === false ? 0 : (s[4] ? Math.min(6, h * .11) : 0), oy = pr ? lip * .5 : 0;
@@ -191,7 +235,7 @@ const UI = (() => {
       const tw = label ? U.measure(label, size, '700') + Math.max(0, label.length - 1) * ls : 0;
       let sx = x + (w - (hasIcon ? isz + gap : 0) - tw) / 2;
       if (hasIcon) { if (o.art) U.art(o.art, sx + isz / 2, y + h / 2 + oy, isz); else U.icon(o.icon, sx + isz / 2, y + h / 2 + oy, isz, s[2]); sx += isz + gap; }
-      if (label) U.text(label, sx, y + h / 2 + oy + 1, { size, color: s[2], align: 'left', weight: '700', ls, shadow: false });
+      if (label) U.text(label, sx, y + h / 2 + oy, { size, color: s[2], align: 'left', weight: '700', ls, shadow: false, ink: true });
     }
     if (tap) U.region(x, y, w, h + 4, { tap: () => { if (typeof Sfx !== 'undefined') Sfx.play((ALIAS[style] || style) === 'ghost' || (ALIAS[style] || style) === 'dim' ? 'uiBack' : 'uiTap', { bus: 'ui', send: 0, gain: .5 }); tap(); }, __id: o.id });   // 按钮统一的点按声：返回类（幽灵 / 暗色）用下滑音
   };
@@ -202,23 +246,27 @@ const UI = (() => {
     const h = 44, arrow = (ax, dir, ok) => { U.fillRR(ax, y, 48, h, 12, 'rgba(255,255,255,.92)', ok ? C.fire : C.line, 1.6); ctx.beginPath(); ctx.moveTo(ax + 24 + dir * -5, y + h / 2 - 9); ctx.lineTo(ax + 24 + dir * 5, y + h / 2); ctx.lineTo(ax + 24 + dir * -5, y + h / 2 + 9); ctx.strokeStyle = ok ? C.fire : C.faint; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke(); U.region(ax - 4, y - 4, 56, h + 8, { tap: () => { if (ok) { set(Math.max(min, Math.min(max, val + dir))); } } }); };
     arrow(x, -1, val > min); arrow(x + w - 48, 1, val < max); U.text(String(val), x + w / 2, y + h / 2 + 1, { size: SIZE.head, align: 'center', weight: '700' });
   };
-  // 胶囊宽度跟随内容：图标、数值、加号之间保留固定间距，数值再长也只会把外框撑宽
-  const PACC = { coin: C.fire, gem: C.sky, bolt: '#c9791a' };
+  // 胶囊宽度跟随内容：图标与数值之间保留固定间距，数值再长也只会把外框撑宽
+  const PACC = { coin: C.fire, gem: C.sky, bolt: C.violet };
   U.pillWidth = (text, o = {}) => {
     const h = o.h || 54, pad = h * .22, is = h * .84, gap = h * .14;
-    return Math.ceil(pad + is + gap + U.measure(text, o.size || SIZE.head, '800') + (o.plus ? h * .54 + gap * .8 : 0) + pad);
+    return Math.ceil(pad + is + gap + U.measure(text, o.size || SIZE.head, '800') + pad);
   };
   U.pill = (x, y, w, h, art, text, o = {}) => {
-    const pad = h * .22, is = h * .84, gap = h * .14, acc = PACC[art] || C.fire;
-    w = Math.max(w || 0, U.pillWidth(text, Object.assign({ h }, o)));
+    const pad = h * .22, is = h * .84, gap = h * .14, acc = PACC[art] || C.fire, size = o.size || SIZE.head;
+    // 「图标 + 间距 + 文字」作为一个整体水平居中
+    const tw = U.measure(text, size, '800');
+    const content = is + gap + tw;
+    w = Math.max(w || 0, Math.ceil(pad * 2 + content));
     const gr = ctx.createLinearGradient(0, y, 0, y + h); gr.addColorStop(0, 'rgba(249,253,255,.97)'); gr.addColorStop(1, 'rgba(222,240,250,.94)'); ctx.fillStyle = gr; UI.rr(x, y, w, h, h / 2); ctx.fill();
     ctx.save(); ctx.globalAlpha = .9; ctx.strokeStyle = acc; ctx.lineWidth = 2; UI.rr(x, y, w, h, h / 2); ctx.stroke(); ctx.restore();
-    U.art(art, x + pad + is / 2, y + h / 2, is, art === 'bolt');
-    U.text(text, x + pad + is + gap, y + h / 2 + 1, { size: o.size || SIZE.head, weight: '800', color: o.color || (art === 'coin' ? C.fire : art === 'gem' ? C.sky : C.text), shadow: false });
-    if (o.plus) { const pr = h * .27, px = x + w - pad - pr; ctx.beginPath(); ctx.arc(px, y + h / 2, pr, 0, 6.3); ctx.fillStyle = acc; ctx.globalAlpha = .18; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = acc; ctx.lineWidth = 2; ctx.stroke(); U.icon('plus', px, y + h / 2, h * .3, acc); if (o.onPlus) U.region(x, y, w, h, { tap: o.onPlus }); }
+    const x0 = x + (w - content) / 2;
+    U.art(art, x0 + is / 2, y + h / 2, is, art === 'bolt');
+    U.text(text, x0 + is + gap, y + h / 2, { size, weight: '800', color: o.color || (art === 'coin' ? C.fire : art === 'gem' ? C.sky : C.text), shadow: false, ink: true });
     return w;
   };  // coloured vector art (see art.js), cached per name
-  U.art = (name, cx, cy, s, vec) => { const c = Art.get(name, vec); ctx.drawImage(c, cx - s / 2, cy - s / 2, s, s); };
+  // 按图标墨迹重心贴图：鱼粮、篮子这类画在方框下半部的图标，贴到和文字同一条中线上
+  U.art = (name, cx, cy, s, vec) => { const c = Art.get(name, vec), a = Art.center && Art.center(name, vec); const ox = a ? (0.5 - a.x) * s : 0, oy = a ? (0.5 - a.y) * s : 0; ctx.drawImage(c, cx - s / 2 + ox, cy - s / 2 + oy, s, s); };
   // 场景插图（art.js 的 ill / illWide，256×256 与 448×252，透明底）：等比缩放后居中放进 (x,y,w,h)
   // o.alpha 透明度；o.r > 0 时先裁成圆角矩形。插图不存在时静默跳过（不画占位块）
   const illFit = (c, x, y, w, h, o) => {

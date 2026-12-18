@@ -50,6 +50,16 @@ const Sfx = (() => {
     lineSnap() { const hp = S.bq('hp', 2500, .7); let ph = 0; return S.buf(.4, t => { ph += TAU * (300 - 220 * t) / SR; return hp.p(nz()) * env(t, .001, 60) * .5 + Math.sin(ph) * env(t, .002, 14) * .35; }); },
     stepWood() { const lp = S.bq('lp', 700, .8); return S.buf(.14, t => lp.p(nz()) * env(t, .002, 45) * .5 + Math.sin(TAU * 180 * t) * env(t, .002, 30) * .3); },
     stepGravel() { const bp = S.bq('bp', 2600, 1.2); return S.buf(.18, t => bp.p(nz()) * env(t, .004, 28) * (.6 + .4 * Math.sin(t * 400)) * .4); },
+    ambMotor() {
+      const exhaust = S.bq('lp', 480, .64), prop = S.bq('bp', 1160, .85);
+      const samples = S.buf(1.76, time => {
+        const phase = TAU * 36 * time + .095 * Math.sin(TAU * time / 1.5) + .046 * Math.sin(TAU * 4 * time);
+        const cycle = .61 + .39 * Math.cos(phase), air = nz();
+        const piston = .15 * Math.sin(phase * 2) + .17 * Math.sin(phase * 3) + .07 * Math.sin(phase * 5);
+        return piston + cycle * (exhaust.p(air) * 1.6 + prop.p(air) * .22);
+      });
+      return S.norm(loopify(samples, 1.5 * SR, Math.floor(.24 * SR)), .54);
+    },
     ambRain() { const hp = S.bq('hp', 1800, .6), lp = S.bq('lp', 9000, .6), n = 8 * SR, a = S.buf(9.5, () => lp.p(hp.p(nz())) * .55), R = PG.rng(2);
       for (let k = 0; k < 950; k++) { const t0 = Math.floor(R() * a.length), f = 2400 + R() * 4200, g = .25 + R() * .6, bp = S.bq('bp', f, 6); for (let i = 0; i < SR * .012 && t0 + i < a.length; i++) a[t0 + i] += bp.p(i === 0 ? 1 : 0) * g * 3 * Math.exp(-i / (SR * .004)); }   // individual drops on leaves / water
       const lo = S.bq('lp', 260, .7); for (let i = 0; i < a.length; i++) a[i] += lo.p(nz()) * .25; return S.norm(loopify(a, n, Math.floor(SR * 1.2)), .5); },
@@ -83,10 +93,19 @@ const Sfx = (() => {
   Object.assign(S.sounds, sounds);
   let loops = {}, started = false, gT = 14, wT = 2, bT = 9, cur = { w: 0, r: 0, wi: 0, bird: 0, scene: 'menu' }, fT = 12;
   // how much of each bed belongs to a place: calm lapping, babbling brook, night insects, waves on rock
-  const BEDS = { menu: { calm: .8 }, mine: { calm: .5 }, lake: { calm: .6 }, stream: { brook: 1 }, marsh: { calm: .25, insect: 1 }, reservoir: { shore: 1, calm: .15 } };
+  const BEDS = { menu: { calm: .8 }, voyage: { calm: .75, shore: .26 }, mine: { calm: .5 }, lake: { calm: .6 }, stream: { brook: 1 }, marsh: { calm: .25, insect: 1 }, reservoir: { shore: 1, calm: .15 } };
   // 每个 loop 的目标增益缓存：只有变化超过阈值才真正调用 setTargetAtTime（原来每帧 6 次，约 360 次/秒）
   const lastGain = {};
   function setGain(name, v) { const L = loops[name]; if (!L) return; if (lastGain[name] !== undefined && Math.abs(v - lastGain[name]) < .005) return; lastGain[name] = v; L.setGain(v); }
+  let lastDrive = -1;
+  function motor(drive) {
+    if (!loops.motor && drive > 0 && started && S.enabled) loops.motor = S.loop('ambMotor', { gain: 0 });
+    if (!loops.motor) return;
+    setGain('motor', drive ? .076 + .24 * drive : 0);
+    if (drive && Math.abs(drive - lastDrive) > .012) {
+      loops.motor.setRate(.68 + 1.15 * drive); lastDrive = drive;
+    }
+  }
   const api = {
     // 加载页调用：把较重的氛围音先合成成 PCM，start() 时无需再现场计算
     prewarm() { ['ambCalm', 'ambBrook', 'ambInsect', 'ambShore', 'ambRain', 'ambWind'].forEach(n => S.prepare(n));
@@ -98,8 +117,14 @@ const Sfx = (() => {
     play(n, o) { S.play(n, o); },
     playAt(n, pos, cam, o) { S.playAt(n, pos, cam, o); },
     // ambience mix: water 0..1, rain 0..1, wind 0..1, birds 0..1, night 0..1
-    mix(o) { Object.assign(cur, o); applyAmb(); },
-    scene(id) { if (cur.scene !== id) { cur.scene = id; applyAmb(); } },
+    mix(o) { if (o.drive !== undefined) motor(o.drive); Object.assign(cur, o); applyAmb(); },
+    scene(id) {
+      if (cur.scene === id) return;
+      if (loops.motor && id !== 'voyage') {
+        loops.motor.stop(); delete loops.motor; delete lastGain.motor; lastDrive = -1;
+      }
+      cur.scene = id; applyAmb();
+    },
     // random one-shots: seagull calls and surf swells; rates scale the average frequency (1 ≈ every ~12 s / ~7 s)
     // 传了相机就做空间化：声源放在相机前方 8~25m、左右随机，听感上是从水里 / 岸上 / 天上传来，而不是贴在耳朵边
     tick(dt, o, cam) { if (!started || !S.enabled) return; gT -= dt * (o.gull || 0); wT -= dt * (o.wave || 0); bT -= dt * (o.bird || 0); fT -= dt * (o.frog || 0);

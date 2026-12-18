@@ -51,6 +51,10 @@
   "packOptions": {
     "ignore": [
       {
+        "value": "4d4233d94b5f376aaa4c1f0c66f62a52_raw.mp4",
+        "type": "file"
+      },
+      {
         "value": "assets",
         "type": "folder"
       },

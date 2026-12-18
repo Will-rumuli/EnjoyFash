@@ -182,10 +182,31 @@ const Art = (() => {
   function soften(c) { try { const g = c.getContext('2d'), im = g.getImageData(0, 0, 128, 128), d = im.data; for (let i = 0; i < d.length; i += 4) { const l = .3 * d[i] + .59 * d[i + 1] + .11 * d[i + 2]; d[i] = (l + (d[i] - l) * .68) * .96; d[i + 1] = (l + (d[i + 1] - l) * .68) * .96; d[i + 2] = (l + (d[i + 2] - l) * .68) * .97; } g.putImageData(im, 0, 0); } catch (e) { } }
   // real 3D renders (items3d.js) win whenever a model exists; the vector drawings below are only a fallback
   // vec=true 强制用矢量图标（顶部体力胶囊等白底场景，3D 金属渲染会发白看不清）
-  function get(name, vec) {
-    if (vec) { if (vecCache[name]) return vecCache[name]; const c = Platform.createCanvas(128, 128), g = c.getContext('2d'); (DRAW[name] || DRAW.coin)(g); soften(c); return vecCache[name] = c; }
-    if (cache[name]) return cache[name]; if (typeof Items3D !== 'undefined' && Items3D.has(name)) { const t = Items3D.thumb(name, 192); if (t) return cache[name] = t; } const c = Platform.createCanvas(128, 128), g = c.getContext('2d'); (DRAW[name] || DRAW.coin)(g); soften(c); return cache[name] = c;
+  // 图标墨迹重心：每个图标画在 128 方框里，但内容未必居中（鱼粮堆在下方、篮子偏下、宝石偏下），
+  // 和数字并排时就会显得「图标在下面、数字在上面」。这里量一次墨迹包围盒中心，UI.art 贴图时按它补正，
+  // 保证任何「图标 + 文字」组合都是按视觉重心对齐的。
+  const centers = {};
+  function inkCenter(c) {
+    try {
+      const g = c.getContext('2d'), w = c.width, h = c.height, d = g.getImageData(0, 0, w, h).data;
+      let x0 = w, x1 = -1, y0 = h, y1 = -1;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (d[(y * w + x) * 4 + 3] > 12) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+      if (x1 < 0) return null;
+      return { x: (x0 + x1 + 1) / 2 / w, y: (y0 + y1 + 1) / 2 / h };
+    } catch (e) { return null; }
   }
+  function get(name, vec) {
+    const key = (vec ? 'v:' : '') + name, cc = vec ? vecCache : cache;
+    if (cc[name]) return cc[name];
+    if (!vec && typeof Items3D !== 'undefined' && Items3D.has(name)) { const t = Items3D.thumb(name, 192); if (t) { const ct = inkCenter(t); if (ct) centers[key] = ct; return cc[name] = t; } }
+    const c = Platform.createCanvas(128, 128), g = c.getContext('2d'); (DRAW[name] || DRAW.coin)(g); soften(c);
+    const ct = inkCenter(c); if (ct) centers[key] = ct;
+    return cc[name] = c;
+  }
+  // 墨迹中心（0~1，相对图标方框）：UI.art 用它把图标的视觉重心对到给定坐标
+  const center = (name, vec) => centers[(vec ? 'v:' : '') + name] || null;
   // art key for a data object (rod/hook/bait/item)
   const keyFor = (kind, it) => kind === 'rod' ? 'rod_' + it.id : kind === 'hook' ? 'hook_' + it.id : it.id;
 
@@ -193,7 +214,7 @@ const Art = (() => {
   const ill = n => (typeof Ill3D !== 'undefined' ? Ill3D.ill(n) : null);
   const illWide = n => (typeof Ill3D !== 'undefined' ? Ill3D.illWide(n) : null);
 
-  return { get, keyFor, ROD_STYLES, HOOK_STYLES, ill, illWide };
+  return { get, center, keyFor, ROD_STYLES, HOOK_STYLES, ill, illWide };
 })();
 
 // 微信小游戏：模块作用域内声明不会自动全局，这里显式挂到 GameGlobal 供其他源文件按原有顺序访问

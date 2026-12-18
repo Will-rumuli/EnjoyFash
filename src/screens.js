@@ -9,11 +9,13 @@ const Screens = (() => {
   const RC = r => Data.RARITY[r].color;
   const card = (x, y, w, h, sel) => UI.card(x, y, w, h, sel, 14);   // 卡片圆角 14（设计系统统一圆角）
 
-  const CARDS = [
-    { id: 'A', no: '01', title: '摸鱼', en: 'DEEP CAST', sub: '地下暗河 · 三分钟限时', cost: () => Data.CFG.costA, btn: '开始摸鱼' },
-    { id: 'B', no: '02', title: '垂钓', en: 'SHALLOW WATER', sub: '第一人称 · 十分钟', cost: () => Data.CFG.costB, btn: '前往河岸' },
-    { id: 'C', no: '03', title: '深海远征', en: 'OPEN OCEAN', sub: '即将开放', locked: true },
+  const ALL_CARDS = [
+    { id: 'A', no: '01', title: '摸鱼', en: 'DEEP CAST', sub: '地下暗河 · 无尽关卡', cost: () => Data.CFG.costA, btn: '开始摸鱼' },
+    { id: 'B', no: '02', title: '垂钓', en: 'SHALLOW WATER', sub: '第一人称 · 真实垂钓', cost: () => Data.CFG.costB, btn: '前往河岸' },
+    { id: 'C', no: '03', title: '沧海寻墟', en: 'THE LOST TIDE', sub: '荒岛求生 · 自由航行', btn: '进入世界' },
     { id: 'D', no: '04', title: '好友垂钓赛', en: 'RIVAL CUP', sub: '即将开放', locked: true }];
+  const COAST_CARDS = ALL_CARDS.filter(card => card.id !== 'C');
+  let CARDS = Data.CFG.voyageEnabled ? ALL_CARDS : COAST_CARDS;
   const M = { pos: 0, target: 0, start: 0, drag: false, t: 0 };
 
   function avatar(x, y, reg = true) {
@@ -33,7 +35,8 @@ const Screens = (() => {
       g.fillStyle = '#10324a'; g.beginPath(); g.arc(x + 26, y + 38, 2.2, 0, 6.3); g.arc(x + 38, y + 38, 2.2, 0, 6.3); g.fill();
     }
     g.restore();
-    UI.text(d.name, x + 78, y + 16, { size: A_SIZE.body, weight: '800', stroke: 'rgba(255,255,255,.9)', sw: 5 });
+    // 昵称最多显示 8 个字，避免长昵称压到右侧资源条
+    const nm = String(d.name || '钓友'); UI.text(nm.length > 8 ? nm.slice(0, 7) + '…' : nm, x + 78, y + 16, { size: A_SIZE.body, weight: '800', stroke: 'rgba(255,255,255,.9)', sw: 5 });
     UI.text(`Lv.${d.lv} ${Save.rank()}`, x + 78, y + 40, { size: A_SIZE.cap, weight: '700', color: C.fire, stroke: 'rgba(255,255,255,.85)', sw: 4 });
     // 等级进度：统一走「鱼线 + 浮漂」进度条，不再自己画
     UI.lineBar(x + 78, y + 52, 130, Math.min(1, d.exp / Save.expNeed(d.lv)), { h: 16, bob: 6 });
@@ -41,10 +44,10 @@ const Screens = (() => {
   }
   const money = (art, v) => Save.inf && art !== 'bolt' ? '∞' : fmt(v);
   function topBar(W, y) {
-    const d = Save.d, h = 62, gap = 14, rows = [['bolt', `${d.energy}/${Data.CFG.energyMax}`, 3], ['coin', money('coin', d.coins), 2], ['gem', money('gem', d.gems), 3]];
-    const ws = rows.map(r => UI.pillWidth(r[1], { h, plus: true })), total = ws.reduce((a, b) => a + b, 0) + gap * (rows.length - 1);
+    const d = Save.d, h = 62, gap = 14, rows = [['bolt', `${d.energy}/${Data.CFG.energyMax}`], ['coin', money('coin', d.coins)], ['gem', money('gem', d.gems)]];
+    const ws = rows.map(r => UI.pillWidth(r[1], { h })), total = ws.reduce((a, b) => a + b, 0) + gap * (rows.length - 1);
     const startX = W - 20 - (UI.safeR || 0) - total; let rx = startX;
-    rows.forEach(([art, text, tab], i) => { UI.pill(rx, y, ws[i], h, art, text, { plus: true, onPlus: () => Game.open('shop', tab) }); rx += ws[i] + gap; });
+    rows.forEach(([art, text], i) => { UI.pill(rx, y, ws[i], h, art, text); rx += ws[i] + gap; });
     if (d.energy < Data.CFG.energyMax) { const s = Save.energyIn(); UI.text(`${Math.floor(s / 60)}:${('0' + s % 60).slice(-2)}`, startX + ws[0] / 2, y + h + 20, { size: A_SIZE.cap, color: C.dim, weight: '700', align: 'center', stroke: 'rgba(255,255,255,.85)', sw: 4 }); }
   }
 
@@ -54,112 +57,50 @@ const Screens = (() => {
   const CARD_W = 300, CARD_H = 384, CARD_PAD = 14, BIT_K = 1.5;
   const cardCache = {}; let topCv = null, topSig = '';
   // 卡片插画兜底：海报读回失败时也要有完整、有层次的画面，绝不能出现纯白卡或黑块（审核对「图片质量」的要求）
+  // 封面用实拍图（assets/covers）：程序绘制的扁平插画放在真机屏上「一眼假」，换成照片后质感才对。
+  // 异步解码：就绪后清掉卡片位图缓存并请求重绘；未就绪时先铺同色调渐变，绝不出现白卡或黑块。
+  const COVER_SRC = { A: 'res/covers/card01.jpg', B: 'res/covers/card02.jpg', C: 'res/covers/card03.jpg' };
+  const covers = {}, coverSrc = {};
+  function cover(key, src) {
+    if (coverSrc[key] !== src) {
+      coverSrc[key] = src; covers[key] = undefined;
+      try {
+        const im = Platform.createImage();
+        im.onload = () => { covers[key] = im; for (const k in cardCache) delete cardCache[k]; UI.dirty(); };
+        im.onerror = () => { };
+        im.src = src;
+      } catch (e) { }
+    }
+    return covers[key] || null;
+  }
   const ART = {
-    A: { sky: ['#a6edf2', '#35b9c9', '#0f7286'], sun: '#fff3c4', hill: ['#0f7286', '#0a566b'], water: ['#0c8095', '#4fd0de'], kind: 'grotto' },
-    B: { sky: ['#b6e6ff', '#49aee0'], sun: '#fff6d0', hill: ['#3f9179', '#2b6c5c'], water: ['#1b96c2', '#6fd0e6'], kind: 'lake' },
-    C: { sky: ['#d6edff', '#5fa9dd'], sun: '#fff0bd', hill: ['#3d88c2', '#256aa4'], water: ['#156fb2', '#4fb4e0'], kind: 'sea' },
-    D: { sky: ['#ffe8bd', '#ffb066', '#e8871c'], sun: '#fff7dc', hill: ['#b0642a', '#8e4a1c'], water: ['#d07a2c', '#f4b768'], kind: 'dusk' }
+    A: { sky: ['#d7f0f4', '#a9dde6'], water: ['#2f9fb0', '#c9eef0'], kind: 'grotto' },
+    B: { sky: ['#e2f1fb', '#bcd9ea'], water: ['#6fa9c0', '#e2eced'], kind: 'lake' },
+    C: { sky: ['#e4f2ff', '#aed8ee'], water: ['#4fb3c8', '#d2efe8'], kind: 'sea' }
   };
   function paintArt(g, id, x, y, w, h) {
-    const a = ART[id] || ART.B, hz = y + h * .42;
-    // 天空
-    let gr = g.createLinearGradient(0, y, 0, hz);
-    gr.addColorStop(0, a.sky[0]);
-    if (a.sky.length > 2) { gr.addColorStop(.6, a.sky[1]); gr.addColorStop(1, a.sky[2]); } else gr.addColorStop(1, a.sky[1]);
-    g.fillStyle = gr; g.fillRect(x, y, w, hz - y);
-    // 太阳 + 光晕
-    const sx = x + w * .72, sy = y + h * .17, sr = w * .11;
-    const rg = g.createRadialGradient(sx, sy, 0, sx, sy, w * .5);
-    rg.addColorStop(0, 'rgba(255,246,208,.9)'); rg.addColorStop(.3, 'rgba(255,240,190,.38)'); rg.addColorStop(1, 'rgba(255,240,190,0)');
-    g.fillStyle = rg; g.fillRect(x, y, w, hz - y);
-    g.beginPath(); g.arc(sx, sy, sr, 0, 6.3); g.fillStyle = a.sun; g.fill();
-    // 云
-    if (a.kind !== 'grotto') {
-      g.fillStyle = 'rgba(255,255,255,.7)';
-      for (const [cx, cy, cw] of [[.2, .12, .3], [.46, .22, .2], [.86, .1, .16]]) { g.beginPath(); g.ellipse(x + w * cx, y + h * cy, w * cw * .5, w * cw * .1, 0, 0, 6.3); g.fill(); }
-    }
-    // 远山两层（高度压到画面上半区，别把整张卡糊成一团）
-    const hill = (t, col) => {
-      g.beginPath(); g.moveTo(x, hz); g.lineTo(x, hz - h * t * .16);
-      g.quadraticCurveTo(x + w * .22, hz - h * t * .34, x + w * .42, hz - h * t * .17);
-      g.quadraticCurveTo(x + w * .6, hz - h * t * .05, x + w * .78, hz - h * t * .21);
-      g.quadraticCurveTo(x + w * .9, hz - h * t * .3, x + w, hz - h * t * .12);
-      g.lineTo(x + w, hz); g.closePath(); g.fillStyle = col; g.fill();
-    };
-    hill(1, a.hill[0]); hill(.6, a.hill[1]);
-    // 水面
-    gr = g.createLinearGradient(0, hz, 0, y + h);
-    gr.addColorStop(0, a.water[0]); gr.addColorStop(1, a.water[1]);
-    g.fillStyle = gr; g.fillRect(x, hz, w, y + h - hz);
-    // 水面反光带
-    g.strokeStyle = 'rgba(255,255,255,.5)'; g.lineWidth = Math.max(1, w * .012); g.lineCap = 'round';
-    for (let i = 0; i < 5; i++) { const yy = hz + (y + h - hz) * (i + 1) / 7, ww = w * (.16 + .09 * (i % 2)), xx = x + w * (.48 - .1 * (i % 3)); g.beginPath(); g.moveTo(xx, yy); g.lineTo(xx + ww, yy); g.stroke(); }
-    const ink = 'rgba(9,42,62,.86)', white = 'rgba(255,255,255,.94)';
-    if (a.kind === 'grotto') {
-      // 暗河鱼群 + 气泡（放在信息带上方能看到的位置）
-      for (const [fx, fy, fz] of [[.28, .46, .075], [.52, .5, .06], [.74, .45, .045]]) {
-        const cx = x + w * fx, cy = y + h * fy, r = w * fz;
-        g.beginPath(); g.ellipse(cx, cy, r, r * .5, 0, 0, 6.3); g.fillStyle = white; g.fill();
-        g.beginPath(); g.moveTo(cx - r * .9, cy); g.lineTo(cx - r * 1.55, cy - r * .5); g.lineTo(cx - r * 1.55, cy + r * .5); g.closePath(); g.fill();
-      }
-      g.fillStyle = 'rgba(255,255,255,.5)';
-      for (const [bx, by, br] of [[.16, .49, .016], [.22, .44, .01], [.86, .47, .012]]) { g.beginPath(); g.arc(x + w * bx, y + h * by, w * br, 0, 6.3); g.fill(); }
-    } else {
-      // 小渔船 + 帆 + 鱼竿 + 海鸥
-      const bx = x + w * .24, by = hz + h * .06, bw = w * .24, bh = h * .05;
-      g.fillStyle = ink; g.beginPath(); g.moveTo(bx, by); g.lineTo(bx + bw, by); g.lineTo(bx + bw * .82, by + bh); g.lineTo(bx + bw * .18, by + bh); g.closePath(); g.fill();
-      g.fillStyle = white; g.beginPath(); g.moveTo(bx + bw * .5, by - h * .11); g.lineTo(bx + bw * .5, by); g.lineTo(bx + bw * .84, by); g.closePath(); g.fill();
-      g.strokeStyle = ink; g.lineWidth = Math.max(1, w * .009); g.beginPath(); g.moveTo(bx + bw * .6, by); g.quadraticCurveTo(bx + bw * .95, by - h * .16, bx + bw * 1.3, by - h * .1); g.stroke();
-      g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = Math.max(1, w * .008);
-      for (const [gx, gy] of [[.6, .1], [.68, .15]]) { g.beginPath(); g.arc(x + w * gx, y + h * gy, w * .026, Math.PI * 1.05, Math.PI * 1.95); g.stroke(); g.beginPath(); g.arc(x + w * gx + w * .05, y + h * gy, w * .026, Math.PI * 1.05, Math.PI * 1.95); g.stroke(); }
-    }
+    const a = ART[id] || ART.B, im = cover(id, COVER_SRC[id]);
+    if (im) { g.drawImage(im, x, y, w, h); return; }
+    const gr = g.createLinearGradient(0, y, 0, y + h);
+    gr.addColorStop(0, a.sky[0]); gr.addColorStop(.55, a.sky[1]); gr.addColorStop(1, a.water[1]);
+    g.fillStyle = gr; g.fillRect(x, y, w, h);
+    const rg = g.createRadialGradient(x + w * .5, y + h * .26, 0, x + w * .5, y + h * .26, w * .72);
+    rg.addColorStop(0, 'rgba(255,255,255,.5)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = rg; g.fillRect(x, y, w, h);
   }
-  // 加载页全屏海景：天空在上、海岛与海面在下，保证首屏就是一张完整插画而不是白底
+  // 加载页封面：同一套浅色调的实拍海景；标题在上、进度面板在下，图片只做轻压白保证文字可读
   function paintHero(g, W, H) {
-    const hz = H * .56;
-    let gr = g.createLinearGradient(0, 0, 0, hz);
-    gr.addColorStop(0, '#86ceed'); gr.addColorStop(.65, '#cdeefc'); gr.addColorStop(1, '#f2fbff');
-    g.fillStyle = gr; g.fillRect(0, 0, W, hz);
-    // 太阳 + 光晕
-    const sx = W * .74, sy = H * .16, sr = Math.min(W, H) * .06;
-    const rg = g.createRadialGradient(sx, sy, 0, sx, sy, Math.min(W, H) * .55);
-    rg.addColorStop(0, 'rgba(255,247,214,.95)'); rg.addColorStop(.28, 'rgba(255,238,186,.45)'); rg.addColorStop(1, 'rgba(255,238,186,0)');
-    g.fillStyle = rg; g.fillRect(0, 0, W, hz);
-    g.beginPath(); g.arc(sx, sy, sr, 0, 6.3); g.fillStyle = '#fff3c8'; g.fill();
-    // 云
-    g.fillStyle = 'rgba(255,255,255,.82)';
-    for (const [cx, cy, cw] of [[.16, .17, .22], [.4, .28, .16], [.58, .12, .13], [.9, .3, .12]]) { g.beginPath(); g.ellipse(W * cx, H * cy, W * cw * .5, W * cw * .075, 0, 0, 6.3); g.fill(); }
-    // 远山
-    g.fillStyle = '#6fb7c6'; g.beginPath(); g.moveTo(0, hz); g.lineTo(0, hz - H * .07);
-    g.quadraticCurveTo(W * .14, hz - H * .13, W * .3, hz - H * .07);
-    g.quadraticCurveTo(W * .44, hz - H * .025, W * .58, hz - H * .085);
-    g.quadraticCurveTo(W * .74, hz - H * .14, W * .9, hz - H * .06);
-    g.quadraticCurveTo(W * .96, hz - H * .03, W, hz - H * .07); g.lineTo(W, hz); g.closePath(); g.fill();
-    // 海面
-    gr = g.createLinearGradient(0, hz, 0, H);
-    gr.addColorStop(0, '#33b3d6'); gr.addColorStop(.55, '#82e1ef'); gr.addColorStop(1, '#cdf7fc');
-    g.fillStyle = gr; g.fillRect(0, hz, W, H - hz);
-    // 水面反光
-    g.strokeStyle = 'rgba(255,255,255,.45)'; g.lineWidth = Math.max(2, W * .0035); g.lineCap = 'round';
-    for (let i = 0; i < 8; i++) { const yy = hz + (H - hz) * (i + 1) / 10, ww = W * (.1 + .055 * (i % 3)), xx = W * (.52 - .06 * (i % 4)); g.beginPath(); g.moveTo(xx, yy); g.lineTo(xx + ww, yy); g.stroke(); }
-    // 左侧小岛 + 棕榈剪影
-    g.fillStyle = '#3f8f70'; g.beginPath(); g.moveTo(-W * .02, hz + 2); g.quadraticCurveTo(W * .06, hz - H * .1, W * .19, hz - H * .055);
-    g.quadraticCurveTo(W * .3, hz - H * .015, W * .38, hz + 2); g.closePath(); g.fill();
-    const palm = (px, py, s) => {
-      g.strokeStyle = '#2b6d52'; g.lineWidth = Math.max(2, s * .07);
-      g.beginPath(); g.moveTo(px, py); g.quadraticCurveTo(px - s * .1, py - s * .5, px + s * .05, py - s * .92); g.stroke();
-      for (let i = 0; i < 6; i++) { const a = -Math.PI * .12 - i * (Math.PI * .66 / 5); g.beginPath(); g.moveTo(px + s * .05, py - s * .92); g.quadraticCurveTo(px + s * .05 + Math.cos(a) * s * .3, py - s * .92 + Math.sin(a) * s * .3 - s * .08, px + s * .05 + Math.cos(a) * s * .52, py - s * .92 + Math.sin(a) * s * .52); g.stroke(); }
-    };
-    palm(W * .07, hz - H * .055, Math.min(W, H) * .16); palm(W * .16, hz - H * .05, Math.min(W, H) * .12); palm(W * .25, hz - H * .035, Math.min(W, H) * .1);
-    // 渔船
-    const bx = W * .56, by = hz + H * .05, bw = W * .08, bh = H * .022;
-    g.fillStyle = 'rgba(9,42,62,.86)'; g.beginPath(); g.moveTo(bx, by); g.lineTo(bx + bw, by); g.lineTo(bx + bw * .82, by + bh); g.lineTo(bx + bw * .18, by + bh); g.closePath(); g.fill();
-    g.fillStyle = 'rgba(255,255,255,.95)'; g.beginPath(); g.moveTo(bx + bw * .5, by - H * .055); g.lineTo(bx + bw * .5, by); g.lineTo(bx + bw * .84, by); g.closePath(); g.fill();
-    g.strokeStyle = 'rgba(9,42,62,.86)'; g.lineWidth = Math.max(2, W * .003); g.beginPath(); g.moveTo(bx + bw * .6, by); g.quadraticCurveTo(bx + bw * .95, by - H * .07, bx + bw * 1.3, by - H * .045); g.stroke();
-    // 海鸥
-    g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = Math.max(2, W * .0028);
-    for (const [gx, gy] of [[.42, .34], [.48, .39]]) { g.beginPath(); g.arc(W * gx, H * gy, W * .012, Math.PI * 1.05, Math.PI * 1.95); g.stroke(); g.beginPath(); g.arc(W * gx + W * .022, H * gy, W * .012, Math.PI * 1.05, Math.PI * 1.95); g.stroke(); }
-    // 底部轻压一层白色，保证文字可读
+    const im = cover('hero', 'res/covers/hero.jpg');
+    if (im) g.drawImage(im, 0, 0, W, H);
+    else {
+      let gr = g.createLinearGradient(0, 0, 0, H * .56);
+      gr.addColorStop(0, '#cfe6f4'); gr.addColorStop(1, '#f7f0e3');
+      g.fillStyle = gr; g.fillRect(0, 0, W, H * .56);
+      gr = g.createLinearGradient(0, H * .56, 0, H);
+      gr.addColorStop(0, '#a6c9d3'); gr.addColorStop(1, '#dde9ec');
+      g.fillStyle = gr; g.fillRect(0, H * .56, W, H * .44);
+    }
+    g.fillStyle = UI.vgrad(0, H * .3, 'rgba(255,255,255,.3)', 'rgba(255,255,255,0)'); g.fillRect(0, 0, W, H * .3);
     g.fillStyle = UI.vgrad(H * .62, H * .38, 'rgba(255,255,255,0)', 'rgba(255,255,255,.5)'); g.fillRect(0, H * .62, W, H * .38);
   }
   function cardFace(c, on, p, sc) {
@@ -173,17 +114,18 @@ const Screens = (() => {
     paintArt(g, c.id, x, y, w, h);
     // 未开放不是盖一张白纸：保留插画，只压一层薄暗色 + 锁标，画面依旧完整
     if (c.locked) { g.fillStyle = 'rgba(14,48,72,.24)'; g.fillRect(x, y, w, h); }
-    // 底部信息带只压住下 46%，让上半幅插画露出来
-    g.fillStyle = UI.vgrad(y + h * .54, h * .46, 'rgba(236,247,254,0)', 'rgba(236,247,254,.94)'); g.fillRect(x, y + h * .54, w, h * .46); g.restore();
+    // 信息带：先薄薄一层把插画压柔，再在文字区压白。实拍图很亮，单段 46% 的白色渐变会把下半幅糊掉
+    g.fillStyle = UI.vgrad(y + h * .44, h * .22, 'rgba(248,253,255,0)', 'rgba(248,253,255,.8)'); g.fillRect(x, y + h * .44, w, h * .22);
+    g.fillStyle = UI.vgrad(y + h * .66, h * .34, 'rgba(248,253,255,.8)', 'rgba(248,253,255,.97)'); g.fillRect(x, y + h * .66, w, h * .34); g.restore();
     // 描边：聚焦卡用渔火描边 + 外圈柔光，其余用发丝边（选中态不再用白色粗边）
-    if (on) { UI.rr(x - 5, y - 5, w + 10, h + 10, R + 5); g.strokeStyle = 'rgba(232,135,28,.22)'; g.lineWidth = 6; g.stroke(); }
+    if (on) { UI.rr(x - 5, y - 5, w + 10, h + 10, R + 5); g.strokeStyle = 'rgba(11,107,144,.22)'; g.lineWidth = 6; g.stroke(); }
     UI.rr(x, y, w, h, R); g.strokeStyle = on ? C.fire : C.lineHi; g.lineWidth = on ? 2 : 1.2; g.stroke();
     if (c.locked) {
       g.beginPath(); g.arc(x + w / 2, y + h * .34, 36 * sc, 0, 6.3); g.fillStyle = 'rgba(9,40,60,.34)'; g.fill();
       UI.icon('lock', x + w / 2, y + h * .34, 40 * sc, 'rgba(255,255,255,.96)');
     }
     // 序号胶囊：渔火描边 + 10% 底色；未开放用发丝边
-    UI.fillRR(x + 16 * sc, y + 16 * sc, 52 * sc, 28 * sc, 14 * sc, c.locked ? 'rgba(16,50,74,.07)' : 'rgba(232,135,28,.14)', c.locked ? C.line : 'rgba(232,135,28,.7)', 1.2);
+    UI.fillRR(x + 16 * sc, y + 16 * sc, 52 * sc, 28 * sc, 14 * sc, c.locked ? 'rgba(16,50,74,.07)' : 'rgba(11,107,144,.14)', c.locked ? C.line : 'rgba(11,107,144,.7)', 1.2);
     UI.text(c.no, x + 42 * sc, y + 31 * sc, { size: A_SIZE.cap, weight: '800', align: 'center', color: c.locked ? C.faint : C.fire });
     // 卡片信息带是浅色底：暗色字直接用，不要再叠 6px 白描边 —— 白描边会把字芯吃掉，
     // 远看整行字发白（审核最容易挑的就是这种「看不清」）
@@ -191,7 +133,7 @@ const Screens = (() => {
     UI.text(c.title, x + 22 * sc, y + h - 130 * sc, { size: 34 * sc, weight: '800', color: c.locked ? '#33566e' : C.text, shadow: false });
     UI.text(c.sub, x + 22 * sc, y + h - 96 * sc, { size: on ? A_SIZE.label : A_SIZE.cap, color: C.dim, weight: '600' });
     // 聚焦卡：右上角给体力消耗胶囊
-    if (on && !c.locked) { const cost = '' + c.cost(), pw = 14 + 22 + 6 + UI.measure(cost, A_SIZE.cap, '800') + 14, px = x + w - 16 - pw, py = y + 16; UI.fillRR(px, py, pw, 28, 14, 'rgba(255,255,255,.9)', 'rgba(232,135,28,.55)', 1.2); UI.art('bolt', px + 25, py + 14, 22); UI.text(cost, px + 42, py + 15, { size: A_SIZE.cap, weight: '800', color: C.fire }); }
+    if (on && c.cost) { const cost = '' + c.cost(), pw = 14 + 22 + 6 + UI.measure(cost, A_SIZE.cap, '800') + 14, px = x + w - 16 - pw, py = y + 16; UI.fillRR(px, py, pw, 28, 14, 'rgba(255,255,255,.9)', 'rgba(11,107,144,.55)', 1.2); UI.art('bolt', px + 25, py + 14, 22); UI.text(cost, px + 42, py + 14, { size: A_SIZE.cap, weight: '800', color: C.fire, ink: true }); }
     // 「开始」按钮也预渲染进位图：拖动时它跟着卡片一起走，不需要重绘整块 UI 画布（tap 区域在 menu.draw 里单独登记）
     if (on && !c.locked) UI.button(x + 18, y + h - 70, w - 36, 52, c.btn, 'fire', null, { size: A_SIZE.body, ls: 3 });
   }
@@ -230,6 +172,13 @@ const Screens = (() => {
     // 每帧调用：只推进缓动 + 把卡片/指示点交给贴图层（main.js 用独立 quad 叠加）。
     // 拖动全程不重画整块 UI 画布、不重传整块纹理 —— 真机上这两件事才是滑动卡顿的主因。
     tick(dt) {
+      const visible = Data.CFG.voyageEnabled ? ALL_CARDS : COAST_CARDS;
+      if (visible !== CARDS) {
+        const focus = CARDS[M.target];
+        CARDS = visible;
+        M.pos = M.target = Math.max(0, CARDS.indexOf(focus));
+        M.drag = false; UI.dirty();
+      }
       M.t += dt; if (!M.drag) M.pos += (M.target - M.pos) * (1 - Math.exp(-dt * 9));
       const W = UI.W, gap = 336, G = menuGeom(), cy = G.cy;
       const order = CARDS.map((c, i) => i).sort((a, b) => Math.abs(b - M.pos) - Math.abs(a - M.pos));
@@ -239,7 +188,8 @@ const Screens = (() => {
         UI.sprite(b.cv, x - CARD_PAD * sc, y - CARD_PAD * sc, b.lw * sc, b.lh * sc, al);
       }
       const f = Math.max(0, Math.min(CARDS.length - 1, Math.round(M.pos)));
-      for (let i = 0; i < CARDS.length; i++) { const on = i === f, dw = on ? 22 : 8, b = dotBitmap(on); UI.sprite(b.cv, W / 2 + (i - 1.5) * 26 - dw / 2, G.dotsY, dw, 8, 1); }
+      if (f !== M.focus && !M.drag) { M.focus = f; UI.dirty(); }
+      for (let i = 0; i < CARDS.length; i++) { const on = i === f, dw = on ? 22 : 8, b = dotBitmap(on); UI.sprite(b.cv, W / 2 + (i - (CARDS.length - 1) / 2) * 26 - dw / 2, G.dotsY, dw, 8, 1); }
     },
     // 按需调用：只画不随拖动变化的部分（顶部信息条、底部压暗、导航）并登记点击区域
     draw() {
@@ -273,10 +223,10 @@ const Screens = (() => {
       UI.fillRR(nx, ny + 4, nw, nh, 22, 'rgba(6,30,48,.18)');
       UI.fillRR(nx, ny, nw, nh, 22, 'rgba(240,250,255,.93)', C.lineHi, 1.6);
       nav.forEach(([lab, ic, key, badge], i) => { const tx = nx + 10 + i * (tw + ng), ty = ny + 10, pr = UI.pressed('nav' + key);
-        if (pr) UI.fillRR(tx, ty, tw, th, 14, 'rgba(232,135,28,.14)');
+        if (pr) UI.fillRR(tx, ty, tw, th, 14, 'rgba(11,107,144,.14)');
         UI.icon(ic, tx + tw / 2, ty + 27, 30, pr ? C.fire : C.text); UI.text(lab, tx + tw / 2, ty + 56, { size: A_SIZE.cap, align: 'center', weight: '700', color: pr ? C.fire : C.dim });
         UI.region(tx, ty, tw, th, { tap: () => { if (key === 'T') Game.setMode('T'); else Game.open(key); }, __id: 'nav' + key });
-        if (badge) { const bx = tx + tw - 14, by = ty + 8; g.beginPath(); g.arc(bx, by, 12, 0, 6.3); g.fillStyle = C.coral; g.fill(); UI.text('' + Math.min(badge, 99), bx, by + 1, { size: A_SIZE.cap, color: '#fff', align: 'center', weight: '800' }); } });
+        if (badge) { const bx = tx + tw - 14, by = ty + 8; g.beginPath(); g.arc(bx, by, 12, 0, 6.3); g.fillStyle = C.coral; g.fill(); UI.text('' + Math.min(badge, 99), bx, by, { size: A_SIZE.cap, color: '#fff', align: 'center', weight: '800', ink: true }); } });
     }
   };
 
@@ -314,8 +264,8 @@ const Screens = (() => {
   // 顶部品类 Tab：选中态 = 渔火描边 + 淡金底 + 底部一道渔火高光；未选中走玻璃胶囊；图标一律走线性体系
   const B_tab = (x, y, w, h, lab, on, o = {}) => {
     const g = UI.ctx, isz = o.isz || h * .5, tw = UI.measure(lab, UI.SIZE.body, '700') + Math.max(0, lab.length - 1) * 2, tot = (o.icon ? isz + 8 : 0) + tw, sx = x + (w - tot) / 2;
-    UI.fillRR(x, y, w, h, h / 2, on ? 'rgba(232,135,28,.14)' : 'rgba(16,50,74,.05)', on ? C.fire : C.line, on ? 1.8 : 1);
-    if (on) { const gr = g.createLinearGradient(x, 0, x + w, 0); gr.addColorStop(0, 'rgba(232,135,28,0)'); gr.addColorStop(.5, 'rgba(232,135,28,.85)'); gr.addColorStop(1, 'rgba(232,135,28,0)'); g.fillStyle = gr; g.fillRect(x + h / 2, y + h - 3, w - h, 2); }
+    UI.fillRR(x, y, w, h, h / 2, on ? 'rgba(11,107,144,.14)' : 'rgba(16,50,74,.05)', on ? C.fire : C.line, on ? 1.8 : 1);
+    if (on) { const gr = g.createLinearGradient(x, 0, x + w, 0); gr.addColorStop(0, 'rgba(11,107,144,0)'); gr.addColorStop(.5, 'rgba(11,107,144,.85)'); gr.addColorStop(1, 'rgba(11,107,144,0)'); g.fillStyle = gr; g.fillRect(x + h / 2, y + h - 3, w - h, 2); }
     if (o.icon) UI.icon(o.icon, sx + isz / 2, y + h / 2, isz, on ? C.fire : C.dim);
     UI.text(lab, sx + (o.icon ? isz + 8 : 0), y + h / 2 + 1, { size: UI.SIZE.body, weight: '700', ls: 2, color: on ? C.fire : C.dim, shadow: false });
     if (o.badge) { const bx = x + w - 12, by = y + 8; g.beginPath(); g.arc(bx, by, 13, 0, 6.3); g.fillStyle = C.coral; g.fill(); UI.text('' + Math.min(o.badge, 99), bx, by + 1, { size: UI.SIZE.cap, align: 'center', weight: '700', color: '#fff', shadow: false }); }
@@ -356,11 +306,14 @@ const Screens = (() => {
         const cx = gx + (i % cols) * (cw + gap), cy = gy + Math.floor(i / cols) * pitch - WH.scroll, sel = selItem && selItem.id === it.id; if (cy + chh < gy - 10 || cy > gy + gh + 10) return;
         card(cx, cy, cw, chh, sel);
         if (tab === 0) {
-          UI.image(img(it.id), cx + 32, cy + 2, 132, 66);
+          const have = d.inv[it.id] || 0, rot = d.rot[it.id] || 0;
+          UI.image(img(it.id), cx + (cw - 132) / 2, cy + 2, 132, 66);
           UI.text(it.name, cx + 12, cy + 84, { size: UI.SIZE.body, weight: '700' });
-          UI.text('×' + d.inv[it.id] + ((d.rot[it.id] || 0) ? ' · 臭' + d.rot[it.id] : ''), cx + cw - 12, cy + 84, { size: UI.SIZE.body, weight: '700', align: 'right', color: C.fire });
+          // 库存总数含臭鱼；臭鱼数量单独角标标出，不混进正常鱼的可售数量
+          const cnt = '×' + (have + rot); B_tag(cx + cw - 8 - B_tagW(cnt, 22), cy + 8, 22, cnt, have ? C.fire : C.coral);
+          if (rot) { const rt = '臭' + rot; B_tag(cx + 8, cy + 8, 22, rt, C.coral); }
           B_tag(cx + 12, cy + 96, 20, Data.RARITY[it.rarity].name, RC(it.rarity));
-          const pw = UI.measure('' + it.price, UI.SIZE.cap, '700'); UI.text('' + it.price, cx + cw - 12, cy + 107, { size: UI.SIZE.cap, weight: '700', color: C.fire, align: 'right', shadow: false }); UI.art('coin', cx + cw - 24 - pw, cy + 107, 20);
+          const pw = UI.measure('' + it.price, UI.SIZE.cap, '700'); UI.text('' + it.price, cx + cw - 12, cy + 107, { size: UI.SIZE.cap, weight: '700', color: C.fire, align: 'right', shadow: false, ink: true }); UI.art('coin', cx + cw - 24 - pw, cy + 107, 20);
         } else {
           UI.art(artOf(tab, it), cx + cw / 2, cy + 42, 64);
           UI.text(it.name, cx + cw / 2, cy + 84, { size: UI.SIZE.body, weight: '700', align: 'center' });
@@ -374,22 +327,33 @@ const Screens = (() => {
       // detail
       const dx = x + 660, dw = x + P.w - 24 - dx, dy = gy, dh = 446; card(dx, dy, dw, dh, false); if (!selItem) { UI.modalEnd(); return; } const it = selItem, cxm = dx + dw / 2;
       if (tab === 0) {
-        const n = d.inv[it.id]; UI.image(img(it.id), dx + (dw - 300) / 2, dy + 10, 300, 150); UI.text(it.name, cxm, dy + 188, { size: UI.SIZE.title, align: 'center', weight: '700' }); UI.text(Data.RARITY[it.rarity].name, cxm, dy + 216, { size: UI.SIZE.cap, align: 'center', color: RC(it.rarity), weight: '700', ls: 4, shadow: false });
-        const rn = d.rot[it.id] || 0;
-        UI.text(`库存 ${n} 条${rn ? '　臭鱼 ' + rn + ' 条' : ''}`, dx + 24, dy + 248, { size: UI.SIZE.body, weight: '600', color: rn ? C.coral : C.dim, shadow: false }); const pw = UI.measure(`${it.price}/条`, UI.SIZE.body, '700'); UI.text(`${it.price}/条`, dx + dw - 24, dy + 248, { size: UI.SIZE.body, weight: '700', color: C.fire, align: 'right' }); UI.art('coin', dx + dw - 24 - pw - 22, dy + 248, 26);
+        const n = d.inv[it.id] || 0, rn = d.rot[it.id] || 0;
+        const iw = Math.min(300, dw - 24), ih = Math.round(iw * .5), ix = dx + (dw - iw) / 2;
+        UI.image(img(it.id), ix, dy + 10, iw, ih);
+        UI.text(it.name, cxm, dy + 188, { size: UI.SIZE.title, align: 'center', weight: '700' }); UI.text(Data.RARITY[it.rarity].name, cxm, dy + 216, { size: UI.SIZE.cap, align: 'center', color: RC(it.rarity), weight: '700', ls: 4, shadow: false });
+        // 臭鱼算进库存总数，但单独用角标拆分新鲜/臭鱼，不把臭鱼混进正常鱼的可售数量
+        if (rn) { const bt = `新鲜 ${n} · 臭鱼 ${rn}`; B_tag(dx + dw - 12 - B_tagW(bt, 22), dy + 12, 22, bt, C.coral); }
+        const totalN = n + rn;
+        UI.text(`库存 ${totalN} 条`, dx + 24, dy + 248, { size: UI.SIZE.body, weight: '600', color: totalN ? C.dim : C.coral, shadow: false }); const pw = UI.measure(`${it.price}/条`, UI.SIZE.body, '700'); UI.text(`${it.price}/条`, dx + dw - 24, dy + 248, { size: UI.SIZE.body, weight: '700', color: C.fire, align: 'right', ink: true }); UI.art('coin', dx + dw - 24 - pw - 22, dy + 248, 26);
+        const sellAll = () => Game.open('confirm', { title: '确认出售', body: `确定出售全部 ${n} 条${it.name}？预计 +${n * it.price} 金币。`, yes: '全部出售', onYes: () => { const v = Save.sell(it.id, n); WH.sq[it.id] = 1; Sfx.play('coin'); UI.pushToast(`出售 +${v}`, C.fire); } });
+        const cleanRot = () => { const v = Save.rotSell(it.id); Sfx.play('coin'); UI.pushToast(`臭鱼清理 +${v}`, C.dim); };
         if (n > 0) {
-          const sq = Math.max(1, Math.min(n, WH.sq[it.id] || 1)); UI.stepper(dx + (dw - 150) / 2, dy + 264, 150, sq, 1, n, v => { WH.sq[it.id] = v; });
-          UI.button(dx + 20, dy + 320, dw - 40, 52, `出售 ${sq} 条  +${sq * it.price}`, 'fire', () => { const v = Save.sell(it.id, sq); WH.sq[it.id] = 1; Sfx.play('coin'); UI.pushToast(`出售 +${v}`, C.fire); }, { size: UI.SIZE.body });
+          const sq = Math.max(1, Math.min(n, WH.sq[it.id] || 1));
+          UI.stepper(dx + (dw - 150) / 2, dy + (rn ? 258 : 264), 150, sq, 1, n, v => { WH.sq[it.id] = v; });
           if (rn) {
-            const bw = (dw - 52) / 2;
-            UI.button(dx + 20, dy + 382, bw, 40, `全部出售  +${n * it.price}`, 'blue', () => Game.open('confirm', { title: '确认出售', body: `确定出售全部 ${n} 条${it.name}？预计 +${n * it.price} 金币。`, yes: '全部出售', onYes: () => { const v = Save.sell(it.id, n); WH.sq[it.id] = 1; Sfx.play('coin'); UI.pushToast(`出售 +${v}`, C.fire); } }), { size: UI.SIZE.label });
-            UI.button(dx + 32 + bw, dy + 382, bw, 40, `清理臭鱼 +${rn * Save.rotPrice(it.id)}`, 'danger', () => { const v = Save.rotSell(it.id); Sfx.play('coin'); UI.pushToast(`臭鱼清理 +${v}`, C.dim); }, { size: UI.SIZE.label });
-          } else UI.button(dx + 20, dy + 382, dw - 40, 40, `全部出售  +${n * it.price}`, 'blue', () => Game.open('confirm', { title: '确认出售', body: `确定出售全部 ${n} 条${it.name}？预计 +${n * it.price} 金币。`, yes: '全部出售', onYes: () => { const v = Save.sell(it.id, n); WH.sq[it.id] = 1; Sfx.play('coin'); UI.pushToast(`出售 +${v}`, C.fire); } }), { size: UI.SIZE.label });
+            // 同时有鲜鱼与臭鱼：按钮纵向铺满，避免半宽按钮里长文案溢出
+            UI.button(dx + 20, dy + 306, dw - 40, 46, `出售 ${sq} 条  +${sq * it.price}`, 'fire', () => { const v = Save.sell(it.id, sq); WH.sq[it.id] = 1; Sfx.play('coin'); UI.pushToast(`出售 +${v}`, C.fire); }, { size: UI.SIZE.body });
+            UI.button(dx + 20, dy + 358, dw - 40, 38, `全部出售  +${n * it.price}`, 'blue', sellAll, { size: UI.SIZE.label });
+            UI.button(dx + 20, dy + 402, dw - 40, 38, `清理臭鱼 +${rn * Save.rotPrice(it.id)}`, 'danger', cleanRot, { size: UI.SIZE.label });
+          } else {
+            UI.button(dx + 20, dy + 320, dw - 40, 52, `出售 ${sq} 条  +${sq * it.price}`, 'fire', () => { const v = Save.sell(it.id, sq); WH.sq[it.id] = 1; Sfx.play('coin'); UI.pushToast(`出售 +${v}`, C.fire); }, { size: UI.SIZE.body });
+            UI.button(dx + 20, dy + 382, dw - 40, 40, `全部出售  +${n * it.price}`, 'blue', sellAll, { size: UI.SIZE.label });
+          }
         } else {
-          UI.text('新鲜鱼已卖完，只剩臭鱼', cxm, dy + 296, { size: UI.SIZE.label, align: 'center', color: C.coral, weight: '600', shadow: false });
-          UI.button(dx + 20, dy + 382, dw - 40, 40, `清理臭鱼 +${rn * Save.rotPrice(it.id)}`, 'danger', () => { const v = Save.rotSell(it.id); Sfx.play('coin'); UI.pushToast(`臭鱼清理 +${v}`, C.dim); }, { size: UI.SIZE.label });
+          UI.text(rn ? '该鱼已死，只能低价出售了' : '仓库里暂时没有这种鱼', cxm, dy + 296, { size: UI.SIZE.label, align: 'center', color: rn ? C.coral : C.dim, weight: '600', shadow: false });
+          if (rn) UI.button(dx + 20, dy + 382, dw - 40, 40, `清理臭鱼 +${rn * Save.rotPrice(it.id)}`, 'danger', cleanRot, { size: UI.SIZE.label });
         }
-        let total = 0; for (const o of list) total += d.inv[o.id] * o.price + (d.rot[o.id] || 0) * Save.rotPrice(o.id); UI.button(gx, y + P.h - 80, 300, 52, `一键出售全部  +${fmt(total)}`, 'jade', () => Game.open('confirm', { title: '确认出售', body: `确定出售仓库里全部鱼类？预计 +${fmt(total)} 金币。`, yes: '一键出售', onYes: () => { const v = Save.sellAll(); Sfx.play('coin'); UI.pushToast(`出售完成 +${v}`, C.fire); } }), { size: UI.SIZE.body });
+        let total = 0; for (const o of list) total += (d.inv[o.id] || 0) * o.price + (d.rot[o.id] || 0) * Save.rotPrice(o.id); UI.button(gx, y + P.h - 80, 300, 52, `一键出售全部  +${fmt(total)}`, 'jade', () => Game.open('confirm', { title: '确认出售', body: `确定出售仓库里全部鱼类？预计 +${fmt(total)} 金币。`, yes: '一键出售', onYes: () => { const v = Save.sellAll(); Sfx.play('coin'); UI.pushToast(`出售完成 +${v}`, C.fire); } }), { size: UI.SIZE.body });
       } else {
         UI.art(artOf(tab, it), cxm, dy + 84, 136); UI.text(it.name, cxm, dy + 176, { size: UI.SIZE.title, align: 'center', weight: '700' });
         if (tab <= 3) UI.text(statOf(tab, it), cxm, dy + 208, { size: UI.SIZE.label, align: 'center', color: C.sky, weight: '700', shadow: false }); if (tab >= 3) UI.text(`拥有 ${countOf(tab, it)}`, cxm, dy + 234, { size: UI.SIZE.label, align: 'center', color: C.fire, weight: '700', shadow: false });
@@ -397,7 +361,7 @@ const Screens = (() => {
         UI.wrap(it.desc, dx + 28, dy + 262, dw - 56, 30, UI.SIZE.body, C.dim);
         if (tab <= 2) { if (tab === 1 && d.broken[it.id]) UI.button(dx + 24, dy + 378, dw - 48, 50, '已损坏 · 去修复', 'danger', () => Game.open('shop', 0), { size: UI.SIZE.body }); else if (isEq(tab, it)) UI.button(dx + 24, dy + 378, dw - 48, 50, '使用中', 'dim', null, { size: UI.SIZE.body }); else UI.button(dx + 24, dy + 378, dw - 48, 50, '装备', 'jade', () => { Save.equip(KINDS[tab], it.id); Sfx.play('catch', { gain: .5 }); }, { size: UI.SIZE.head }); }
         else if (tab === 3) { if (isEq(tab, it)) UI.button(dx + 24, dy + 378, (dw - 60) / 2, 50, '卸下', 'ghost', () => Save.unequipBait(), { size: UI.SIZE.body }); else UI.button(dx + 24, dy + 378, (dw - 60) / 2, 50, '装备', 'jade', () => { Save.equip('bait', it.id); Sfx.play('catch', { gain: .5 }); }, { size: UI.SIZE.body }); UI.button(dx + 36 + (dw - 60) / 2, dy + 378, (dw - 60) / 2, 50, '补充', 'fire', () => Game.open('shop', 2), { size: UI.SIZE.body }); }
-        else { if (it.id === 'energy') UI.button(dx + 24, dy + 378, dw - 48, 50, '使用', (d.items.energy > 0 && d.energy < Data.CFG.energyMax) ? 'jade' : 'dim', () => { if (Save.useItem('energy')) { Sfx.play('coin'); UI.pushToast('体力 +30', C.jade); } }, { size: UI.SIZE.head }); else UI.button(dx + 24, dy + 378, dw - 48, 50, it.id === 'hourglass' ? '开局自动使用' : '钓鱼时在道具槽使用', 'dim', null, { size: UI.SIZE.label }); }
+        else { if (it.id === 'energy') UI.button(dx + 24, dy + 378, dw - 48, 50, '使用', (d.items.energy > 0 && d.energy < Data.CFG.energyMax) ? 'jade' : 'dim', () => { if (Save.useItem('energy')) { Sfx.play('coin'); UI.pushToast('体力 +30', C.jade); } }, { size: UI.SIZE.head }); else UI.button(dx + 24, dy + 378, dw - 48, 50, it.id === 'hourglass' ? '摸鱼每关自动生效' : '钓鱼时在道具槽使用', 'dim', null, { size: UI.SIZE.label }); }
       }
       UI.modalEnd();
     }
@@ -474,7 +438,7 @@ const Screens = (() => {
   const chipW = t => Math.ceil(UI.measure(t, UI.SIZE.cap, '700') + 44);
   // 奖励胶囊总宽：奖励数量不定（最多 3 个），先量出总宽再从按钮左侧往左排，避免第三个胶囊被「进行中」按钮压住
   const chipsW = r => { const l = chipList(r); return l.length ? l.reduce((a, c) => a + chipW(c[1]) + 8, 0) - 8 : 0; };
-  function chips(r, x, y) { for (const [a, t] of chipList(r)) { const w = chipW(t); UI.fillRR(x, y - 16, w, 32, 16, 'rgba(255,255,255,.9)', C.line, 1); UI.art(a, x + 19, y, 24); UI.text(t, x + 34, y + 1, { size: UI.SIZE.cap, weight: '700', color: C.fire, shadow: false }); x += w + 8; } return x; }
+  function chips(r, x, y) { for (const [a, t] of chipList(r)) { const w = chipW(t); UI.fillRR(x, y - 16, w, 32, 16, 'rgba(255,255,255,.9)', C.line, 1); UI.art(a, x + 19, y, 24); UI.text(t, x + 34, y, { size: UI.SIZE.cap, weight: '700', color: C.fire, shadow: false, ink: true }); x += w + 8; } return x; }
   function claimBtn(x, y, state, tap) { if (state === 2) UI.button(x, y, 124, 46, '已领取', 'dim', null, { size: UI.SIZE.label, icon: 'check', iconSize: 18 }); else if (state === 1) UI.button(x, y, 124, 46, '领取', 'fire', () => { tap(); Sfx.play('coin'); }, { size: UI.SIZE.body }); else UI.button(x, y, 124, 46, '进行中', 'ghost', null, { size: UI.SIZE.label }); }
   const tasks = {
     draw() {
@@ -486,7 +450,7 @@ const Screens = (() => {
         daily.forEach((t, i) => {
           const ry = cy + i * 72;
           card(cx, ry, cw, 66, false);
-          UI.fillRR(cx + 14, ry + 11, 44, 44, 12, 'rgba(232,135,28,.12)'); UI.icon('task', cx + 36, ry + 33, 24, C.fire);
+          UI.fillRR(cx + 14, ry + 11, 44, 44, 12, 'rgba(11,107,144,.12)'); UI.icon('task', cx + 36, ry + 33, 24, C.fire);
           UI.text(Q.dailyText(t), cx + 72, ry + 22, { size: UI.SIZE.body, weight: '700' });
           bar(cx + 72, ry + 38, 280, t.prog / t.tgt, t.prog >= t.tgt);
           UI.text(`${t.prog}/${t.tgt}`, cx + 364, ry + 49, { size: UI.SIZE.cap, weight: '700', color: C.dim, shadow: false });
@@ -499,10 +463,11 @@ const Screens = (() => {
         claimBtn(cx + cw - 138, ry2 + 10, done ? 2 : ready ? 1 : 0, () => Q.claimChest()); UI.modalEnd(); return;
       }
       if (TK.tab === 4) {
+        if (typeof Tutorial !== 'undefined') Tutorial.sys('sign');
         if (Q.signDone()) {
           const can = Q.dailySignReady(), ry = cy + 110;
           card(cx, ry, cw, 130, can);
-          UI.fillRR(cx + 22, ry + 33, 64, 64, 16, 'rgba(232,135,28,.12)'); UI.art('coin', cx + 54, ry + 65, 52);
+          UI.fillRR(cx + 22, ry + 33, 64, 64, 16, 'rgba(11,107,144,.12)'); UI.art('coin', cx + 54, ry + 65, 52);
           UI.text('每日签到', cx + 108, ry + 42, { size: UI.SIZE.head, weight: '700' });
           UI.text('每天登录可领取一次，次日零点后刷新', cx + 108, ry + 72, { size: UI.SIZE.cap, color: C.dim, weight: '500', shadow: false });
           UI.text('奖励', cx + 108, ry + 102, { size: UI.SIZE.cap, color: C.faint, weight: '700', ls: 2, shadow: false });
@@ -528,8 +493,8 @@ const Screens = (() => {
         UI.region(cx, cy, cw, ch, { down: () => { TK.ss = TK.scroll; }, move: (px, py, dx, dy) => { TK.scroll = TK.ss - dy; } }); g.save(); g.beginPath(); g.rect(cx - 4, cy - 2, cw + 8, ch + 4); g.clip();
         order.forEach((a, i) => { const ry = cy + i * (rh + gap) - TK.scroll; if (ry + rh < cy - 4 || ry > cy + ch + 4) return; card(cx, ry, cw, rh, a.can);
           UI.text(a.name, cx + 20, ry + 26, { size: UI.SIZE.body, weight: '700', color: a.done ? C.dim : C.text }); UI.text(a.desc, cx + 20, ry + 55, { size: UI.SIZE.cap, color: C.dim, weight: '500', shadow: false });
-          bar(cx + 330, ry + 26, 200, a.done ? 1 : a.v / a.tgt, a.done || a.can); UI.text(a.done ? '已完成' : `${a.v}/${a.tgt}`, cx + 330, ry + 57, { size: UI.SIZE.cap, weight: '700', color: C.dim, shadow: false });
-          if (!a.done) chips(a.rew, cx + 500, ry + 38); claimBtn(cx + cw - 144, ry + 15, a.done ? 2 : a.can ? 1 : 0, () => claim(a.id)); });
+          bar(cx + 330, ry + 26, 160, a.done ? 1 : a.v / a.tgt, a.done || a.can); UI.text(a.done ? '已完成' : `${a.v}/${a.tgt}`, cx + 330, ry + 57, { size: UI.SIZE.cap, weight: '700', color: C.dim, shadow: false });
+          if (!a.done) chips(a.rew, cx + 512, ry + 38); claimBtn(cx + cw - 144, ry + 15, a.done ? 2 : a.can ? 1 : 0, () => claim(a.id)); });
         g.restore();
         if (maxS > 0) { const th = Math.max(30, ch * ch / (ch + maxS)); UI.fillRR(cx + cw + 6, cy + (ch - th) * TK.scroll / maxS, 4, th, 2, 'rgba(16,50,74,.3)'); }
       };
@@ -565,6 +530,8 @@ const Screens = (() => {
           if (how === 'wechat' || how === 'anon') {
             if (Cloud.hasCloudSave()) {
               UI.dirty(); Game.close();
+              // 新手机先游客玩过又有云端存档：不能静默丢游客进度，也不能静默覆盖云端，交给绑定弹窗让玩家选择
+              if (Save.hasGuestProgress()) { Game.open('bind'); return; }
               // 只有真正切到账号档才算登录成功，避免“界面说登录了、其实还是游客档”导致修复丢失
               Cloud.adopt(true, ok => UI.pushToast(ok ? '登录成功，已恢复云端存档' : '登录未完成，请重试', ok ? C.jade : C.coral));
               return;
@@ -601,15 +568,25 @@ const Screens = (() => {
       UI.hair(x + lw, y + 20, x + lw, y + H - 20);
       // 插图绘制会重置全局透明度，包一层 save/restore 以免打断弹窗入场淡入
       g.save(); UI.illWide('hero_night', x + 16, y + 52, lw - 32, 152, { r: 14 }); UI.ill('cloud_save', x + lw / 2 - 44, y + 226, 88, 88); g.restore();
-      UI.text('两份进度，二选一', x + lw / 2, y + 340, { size: A_SIZE.label, color: C.dim, align: 'center', weight: '600' });
+      UI.text(Cloud.hasCloudSave() ? '云端与本机进度' : '两份进度，二选一', x + lw / 2, y + 340, { size: A_SIZE.label, color: C.dim, align: 'center', weight: '600' });
       closeBtn(x, y, W, () => Game.close());
       const rx = x + lw + 36, rw = W - lw - 36 - 40;
-      UI.text('检测到本机游客进度', rx, y + 72, { size: A_SIZE.head, weight: '800' });
-      UI.text(`Lv.${Save.d.lv} ${Save.rank()}  ·  金币 ${Save.d.coins}  ·  仓库 ${Save.invCount()} 条鱼`, rx, y + 112, { size: A_SIZE.label, color: C.fire, weight: '700' });
-      UI.wrap('要把它带入这个微信账号吗？带入后游客进度会清空；选择重新开始则创建一份全新的账号存档，游客进度仍保留在本机。', rx, y + 152, rw, 30, A_SIZE.body, C.dim);
-      const bwid = (rw - 16) / 2, byy = y + H - 104;
-      UI.button(rx, byy, bwid, 58, '带入微信账号', 'fire', () => { Cloud.bindGuest().then(() => { UI.pushToast('登录成功，游客进度已并入账号', C.jade); Game.close(); }).catch(() => UI.pushToast('登录未完成，请重试', C.coral)); }, { size: A_SIZE.body });
-      UI.button(rx + bwid + 16, byy, bwid, 58, '重新开始', 'ghost', () => { Cloud.startFresh().then(() => { UI.pushToast('登录成功，已创建新账号', C.jade); Game.close(); }).catch(() => UI.pushToast('登录未完成，请重试', C.coral)); }, { size: A_SIZE.body });
+      const hasCloud = Cloud.hasCloudSave(), c = hasCloud ? (Cloud.cloudSave() || {}) : null;
+      UI.text(hasCloud ? '检测到云端存档与本机游客进度' : '检测到本机游客进度', rx, y + 72, { size: A_SIZE.head, weight: '800' });
+      UI.text(`本机游客：Lv.${Save.d.lv} ${Save.rank()} · 金币 ${Save.d.coins} · 仓库 ${Save.invCount()} 条鱼`, rx, y + 112, { size: A_SIZE.cap, color: C.fire, weight: '700' });
+      if (hasCloud) {
+        let invN = 0; for (const k in (c.inv || {})) invN += c.inv[k] || 0;
+        UI.text(`云端存档：Lv.${c.lv || 1} · 金币 ${c.coins || 0} · 仓库 ${invN} 条鱼`, rx, y + 144, { size: A_SIZE.cap, color: C.sky, weight: '700' });
+        UI.wrap('这个微信账号已有云端存档。恢复云端会清空本机游客进度；用游客覆盖会把游客进度上传并替换云端存档，请谨慎选择。', rx, y + 184, rw, 30, A_SIZE.body, C.dim);
+        const bwid = (rw - 16) / 2, byy = y + H - 104;
+        UI.button(rx, byy, bwid, 58, '恢复云端存档', 'fire', () => { Cloud.adopt(true, ok => { UI.pushToast(ok ? '登录成功，已恢复云端存档' : '登录未完成，请重试', ok ? C.jade : C.coral); if (ok) Game.close(); }); }, { size: A_SIZE.body });
+        UI.button(rx + bwid + 16, byy, bwid, 58, '游客覆盖云端', 'ghost', () => { Cloud.bindGuest().then(() => { UI.pushToast('登录成功，游客进度已覆盖云端', C.jade); Game.close(); }).catch(() => UI.pushToast('登录未完成，请重试', C.coral)); }, { size: A_SIZE.body });
+      } else {
+        UI.wrap('要把它带入这个微信账号吗？带入后游客进度会清空；选择重新开始则创建一份全新的账号存档，游客进度仍保留在本机。', rx, y + 152, rw, 30, A_SIZE.body, C.dim);
+        const bwid = (rw - 16) / 2, byy = y + H - 104;
+        UI.button(rx, byy, bwid, 58, '带入微信账号', 'fire', () => { Cloud.bindGuest().then(() => { UI.pushToast('登录成功，游客进度已并入账号', C.jade); Game.close(); }).catch(() => UI.pushToast('登录未完成，请重试', C.coral)); }, { size: A_SIZE.body });
+        UI.button(rx + bwid + 16, byy, bwid, 58, '重新开始', 'ghost', () => { Cloud.startFresh().then(() => { UI.pushToast('登录成功，已创建新账号', C.jade); Game.close(); }).catch(() => UI.pushToast('登录未完成，请重试', C.coral)); }, { size: A_SIZE.body });
+      }
       UI.modalEnd();
     }
   };
@@ -723,6 +700,7 @@ const Screens = (() => {
 
       // 设置行：线性图标 + 20px 标题；开关用青瓷色，箭头用线性图标
       const rows = [
+        { t: '新手教程', ic: 'book', col: C.jade, tap: () => { Game.close(); if (typeof Tutorial !== 'undefined') Tutorial.openIntro(true); } },
         { t: '钓鱼日记', ic: 'book', col: C.fire, tap: () => Game.open('diary') },
         { t: '音乐与音效', ic: Save.d.sound ? 'sound' : 'mute', col: C.jade, tap: () => { Save.d.sound = !Save.d.sound; Sfx.setEnabled(Save.d.sound); Save.commit(); }, toggle: true },
         // 画质档位：点击循环 低 → 中 → 高。档位只影响后处理环节与细节密度，存档不跨设备同步
@@ -745,7 +723,7 @@ const Screens = (() => {
         if (r.toggle) {
           UI.fillRR(lx + lw - 76, ry + rh / 2 - 16, 56, 32, 16, Save.d.sound ? C.jade : 'rgba(16,50,74,.18)');
           g.beginPath(); g.arc(lx + lw - (Save.d.sound ? 40 : 60), ry + rh / 2, 12, 0, 6.3); g.fillStyle = C.text; g.fill();
-        } else if (r.val) { UI.text(r.val, lx + lw - 52, ry + rh / 2 + 1, { size: A_SIZE.cap, weight: '700', color: C.fire, align: 'right' }); UI.icon('arrow', lx + lw - 30, ry + rh / 2, 20, C.faint); }
+        } else if (r.val) { UI.text(r.val, lx + lw - 52, ry + rh / 2, { size: A_SIZE.cap, weight: '700', color: C.fire, align: 'right', ink: true }); UI.icon('arrow', lx + lw - 30, ry + rh / 2, 20, C.faint); }
         else UI.icon('arrow', lx + lw - 30, ry + rh / 2, 20, C.faint);
       });
       g.restore();
@@ -778,7 +756,7 @@ const Screens = (() => {
       UI.text('进入游戏前请先阅读并同意', x + 44, y + 68, { size: A_SIZE.head, weight: '800' });
       UI.wrap('我们会收集微信 openid 用于账号识别；如你同意授权头像昵称，会保存在账号信息中。云存档用于保存仓库、图鉴与钓鱼日记。无论使用微信登录还是游客模式，都需要先同意本指引；同意后下次进入不再弹出。', x + 44, y + 112, W - 88 - 124, 30, A_SIZE.body, C.dim);
       UI.text('用户协议 · 隐私政策 · 适龄提示 12+ · 健康游戏忠告', x + 44, y + 262, { size: A_SIZE.label, color: C.jade, weight: '700' });
-      UI.button(x + 44, y + H - 96, (W - 108) / 2, 60, '同意并继续', 'fire', () => { Save.d.privacyAgreed = true; Save.commit(); Game.close(); if (Game.bootCloud) Game.bootCloud(); }, { size: A_SIZE.head, ls: 3 });
+      UI.button(x + 44, y + H - 96, (W - 108) / 2, 60, '同意并继续', 'fire', () => { Save.d.privacyAgreed = true; Save.commit(); Game.close(); if (typeof Tutorial !== 'undefined' && Tutorial.needIntro()) { Game._tutBoot = true; Tutorial.openIntro(); } else if (Game.bootCloud) Game.bootCloud(); }, { size: A_SIZE.head, ls: 3 });
       // 拒绝即退出小游戏：不同意就不能收集 openid，也不应让玩家停在只能看、不能玩的界面
       UI.button(x + 64 + (W - 108) / 2, y + H - 96, (W - 108) / 2, 60, '拒绝', 'ghost', () => { UI.pushToast('需要同意用户隐私保护指引后才能进入游戏', C.coral); Game.exitApp(); }, { size: A_SIZE.head });
       UI.modalEnd();
@@ -798,49 +776,36 @@ const Screens = (() => {
       UI.modalEnd();
     }
   };
-  // ---------- float tuning mini-game (调漂): add lead shots until the float shows the right number of marks (目) once the bait is on ----------
-  const TUNE = { init: false, mode: 1, lead: 6, baited: false, disp: 8, vel: 0 }, MODES = [{ n: '钓浅', t: 4 }, { n: '钓半水', t: 3 }, { n: '钓底', t: 2 }], QN = { perfect: '完美', good: '良好', fair: '一般', poor: '偏差' };
-  const baitMarks = () => ({ worm: 1.2, sweet: 1.6, secret: 2 })[(Save.bait() || {}).id] || 1.2, tuneMarks = () => Math.max(-1, Math.min(9, 9 - TUNE.lead * .5 - (TUNE.baited ? baitMarks() : 0)));
-  const tuneGrade = () => { const e = Math.abs(tuneMarks() - MODES[TUNE.mode].t); return e <= .25 ? 'perfect' : e <= .75 ? 'good' : e <= 1.5 ? 'fair' : 'poor'; };
+  // ---------- 调漂（灵/钝三档）：只控制钩饵状态与信号灵敏度，钓深由左侧滑块单独控制 ----------
+  const TUNE_MODES = [
+    { n: '轻 灵', d: '钩饵轻触底 · 信号灵敏', b: ['咬钩准备更短', '提钩窗口 ×0.9', '杂鱼 / 假口增多', '钩饵下沉较慢'] },
+    { n: '标 准', d: '状态均衡 · 新手推荐', b: ['标准咬钩窗口', '标准杂鱼概率', '标准下沉速度', '无额外加成'] },
+    { n: '重 钝', d: '铅重触底 · 过滤假口', b: ['提钩窗口 ×1.15', '过滤杂鱼假口', '稀有鱼权重 +10%', '钩饵下沉更快'] }
+  ];
+  const TUNE = { init: false, mode: 1 };
   const tune = {
-    draw(dt) {
+    draw() {
       UI.modalBegin();
-      const W = 920, H = 540, g = UI.ctx, { x, y } = panelXY(W, H), close = () => { TUNE.init = false; Game.close(); };
-      UI.dirty();   // 浮漂有弹簧动画，这个面板需要持续重绘
-      if (!TUNE.init) { TUNE.init = true; TUNE.lead = Save.d.tune ? Math.max(0, Math.round((9 - Save.d.tune.marks - baitMarks()) * 2)) : 6; TUNE.baited = false; TUNE.disp = tuneMarks(); TUNE.vel = 0; }
-      const tm = tuneMarks(); TUNE.vel += ((tm - TUNE.disp) * 70 - TUNE.vel * 7) * dt; TUNE.disp += TUNE.vel * dt;
+      const W = 840, H = 500, g = UI.ctx, { x, y } = panelXY(W, H), close = () => { TUNE.init = false; Game.close(); };
+      if (!TUNE.init) { TUNE.init = true; TUNE.mode = (Save.d.tune && typeof Save.d.tune.mode === 'number') ? Math.max(0, Math.min(2, Save.d.tune.mode)) : 1; if (typeof Tutorial !== 'undefined') Tutorial.sys('tune'); }
       dim(); UI.panel(x, y, W, H, { r: 30 }); UI.ribbon(x + W / 2, y - 76, '调 漂'); closeBtn(x, y, W, close);
-      // tank：浅色空气 + 清透水体，全部走亮色色板
-      const tx = x + 30, ty = y + 30, tw = 440, th = H - 60, sy = ty + 230, cx = tx + tw / 2, PM = 18; g.save(); UI.rr(tx, ty, tw, th, 22); g.clip();
-      g.fillStyle = UI.vgrad(ty, sy - ty, '#f7fcff', '#e3f3fd'); g.fillRect(tx, ty, tw, sy - ty); g.fillStyle = UI.vgrad(sy, ty + th - sy, '#8fd4ee', '#c8ecf9'); g.fillRect(tx, sy, tw, ty + th - sy);
-      g.fillStyle = '#d9c39a'; g.fillRect(tx, ty + th - 22, tw, 22); g.fillStyle = 'rgba(255,255,255,.85)'; g.fillRect(tx, sy - 1, tw, 2);
-      const top = sy - TUNE.disp * PM, tipL = 9 * PM, bodyC = top + tipL + 26, lineY = bodyC + 26, hookY = Math.min(ty + th - 40, lineY + 110);
-      // scale ticks at the water line: marks above the surface
-      g.font = `600 ${UI.SIZE.cap}px sans-serif`; g.fillStyle = 'rgba(16,50,74,.5)'; g.textAlign = 'left'; g.textBaseline = 'middle'; for (let i = 1; i <= 9; i++) { const yy = sy - i * PM; g.fillRect(tx + 24, yy, 12, 1.5); g.fillText(String(i), tx + 42, yy); }
-      // line + lead shots + hook + bait
-      g.strokeStyle = 'rgba(16,50,74,.45)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(cx, lineY - 4); g.lineTo(cx, hookY); g.stroke();
-      for (let i = 0; i < Math.min(16, TUNE.lead); i++) { const yy = lineY + 10 + i * 5; if (yy > hookY - 14) break; const gr = g.createRadialGradient(cx - 2, yy - 2, 0, cx, yy, 5); gr.addColorStop(0, '#d8dde0'); gr.addColorStop(1, '#3a4248'); g.fillStyle = gr; g.beginPath(); g.ellipse(cx, yy, 5, 3, 0, 0, 6.3); g.fill(); }
-      g.strokeStyle = '#b8c2ca'; g.lineWidth = 2.4; g.beginPath(); g.moveTo(cx, hookY); g.lineTo(cx, hookY + 16); g.arc(cx + 8, hookY + 16, 8, Math.PI, 0.4, true); g.stroke();
-      if (TUNE.baited) { g.fillStyle = '#b86a5a'; g.beginPath(); g.ellipse(cx + 4, hookY + 22, 11, 3.4, .5, 0, 6.3); g.fill(); }
-      // float: banded tip, tapered body
-      const tipG = g.createLinearGradient(cx - 5, 0, cx + 5, 0); tipG.addColorStop(0, '#1a1a1a'); tipG.addColorStop(.45, '#555'); tipG.addColorStop(1, '#111');
-      g.fillStyle = tipG; g.fillRect(cx - 4, top, 8, tipL); for (let i = 0; i < 9; i++) { g.fillStyle = i % 2 ? '#d8d2c0' : '#d96b2c'; g.fillRect(cx - 4, top + i * PM + 2, 8, PM - 4); }
-      const bg = g.createLinearGradient(cx - 14, 0, cx + 14, 0); bg.addColorStop(0, '#0e2a26'); bg.addColorStop(.35, '#3c8a7a'); bg.addColorStop(1, '#0a1c1a'); g.fillStyle = bg; g.beginPath(); g.moveTo(cx - 4, top + tipL - 2); g.bezierCurveTo(cx - 20, bodyC - 8, cx - 15, bodyC + 22, cx, lineY); g.bezierCurveTo(cx + 15, bodyC + 22, cx + 20, bodyC - 8, cx + 4, top + tipL - 2); g.fill();
-      g.fillStyle = 'rgba(255,255,255,.18)'; g.fillRect(cx - 7, bodyC - 12, 3, 28); g.fillStyle = 'rgba(23,135,201,.12)'; g.fillRect(tx, sy, tw, 60); g.restore();
-      // controls
-      const rx = x + 500, bm = baitMarks(), cur = Math.max(0, tm), tg = MODES[TUNE.mode].t;
-      UI.text('调目与钓目', rx, y + 52, { size: UI.SIZE.label, color: C.fire, weight: '700', ls: 3, shadow: false }); UI.text('先空钩调平，再挂饵，看露出几目', rx, y + 82, { size: UI.SIZE.cap, color: C.dim, weight: '500', shadow: false });
-      UI.text('口诀', rx, y + 126, { size: UI.SIZE.body, weight: '700', ls: 3 }); [['钓底（线长≈水深）', '钓 2 目'], ['钓半水', '钓 3 目'], ['钓浅 / 悬浮', '钓 4 目']].forEach((r, i) => { UI.text(r[0], rx, y + 156 + i * 28, { size: UI.SIZE.cap, color: C.dim, weight: '500', shadow: false }); UI.text(r[1], rx + 250, y + 156 + i * 28, { size: UI.SIZE.cap, weight: '700', shadow: false }); });
-      UI.text(`饵重 ${bm} 目`, rx, y + 248, { size: UI.SIZE.cap, color: C.dim, weight: '500', shadow: false });
-      // 铅皮用步进器（左右箭头），挂饵/摘饵用线性图标按钮
-      UI.text('铅皮', rx, y + 296, { size: UI.SIZE.body, weight: '700' }); UI.stepper(rx + 70, y + 274, 150, TUNE.lead, 0, 16, v => { TUNE.lead = v; });
-      UI.button(rx + 240, y + 274, 150, 44, TUNE.baited ? '摘饵' : '挂饵', TUNE.baited ? 'dim' : 'blue', () => { TUNE.baited = !TUNE.baited; }, { size: UI.SIZE.label, icon: TUNE.baited ? 'close' : 'hook', iconSize: 20 });
-      // 浮漂读数：鱼线进度条当目数刻度，目标目用一枚小标尺标出
-      const gy = y + 336;
-      UI.text(`露出  ${cur.toFixed(1)} 目` + (tm < 0 ? '（沉）' : ''), rx, gy, { size: UI.SIZE.head, weight: '700' }); UI.text(TUNE.baited ? '已挂饵：这就是钓目' : '空钩：这是调目', rx, gy + 30, { size: UI.SIZE.cap, color: C.dim, weight: '500', shadow: false });
-      UI.lineBar(rx, gy + 48, 390, Math.min(1, cur / 9), { h: 26, jade: Math.abs(tm - tg) <= .25 });
-      const mx = rx + 390 * tg / 9; g.beginPath(); g.moveTo(mx, gy + 46); g.lineTo(mx, gy + 74); g.strokeStyle = C.fire; g.lineWidth = 2; g.stroke(); UI.text(`目标 ${tg} 目`, mx, gy + 88, { size: UI.SIZE.cap, align: 'center', weight: '700', color: C.fire, shadow: false });
-      UI.button(rx, y + H - 84, 390, 56, '定 漂', 'fire', () => { TUNE.baited = true; Save.d.tune = { marks: +tuneMarks().toFixed(1), t: Date.now() }; Save.commit(); UI.pushToast('已定漂 · 钓 ' + tuneMarks().toFixed(1) + ' 目', C.fire); close(); }, { size: UI.SIZE.head, ls: 8 });
+      UI.text('灵 / 钝 三档', x + 44, y + 56, { size: UI.SIZE.head, weight: '700' });
+      UI.text('调漂决定钩饵状态与浮漂信号灵敏度；钓深请用左侧滑块调整', x + 44, y + 90, { size: UI.SIZE.cap, color: C.dim, weight: '500', shadow: false });
+      const cw = (W - 88 - 2 * 18) / 3, cy = y + 126, ch = 244;
+      TUNE_MODES.forEach((m, i) => {
+        const cx = x + 44 + i * (cw + 18), on = TUNE.mode === i;
+        UI.rr(cx, cy, cw, ch, 18); g.fillStyle = on ? 'rgba(255,238,214,.98)' : 'rgba(255,255,255,.72)'; g.fill();
+        UI.rr(cx, cy, cw, ch, 18); g.strokeStyle = on ? C.fire : 'rgba(12,52,78,.16)'; g.lineWidth = on ? 3 : 1.4; g.stroke();
+        UI.text(m.n, cx + cw / 2, cy + 44, { size: UI.SIZE.head, weight: '800', align: 'center', color: on ? C.fire : C.text });
+        UI.text(m.d, cx + cw / 2, cy + 78, { size: UI.SIZE.cap, align: 'center', color: C.dim, weight: '600', shadow: false });
+        m.b.forEach((t, k) => UI.text('· ' + t, cx + 22, cy + 116 + k * 28, { size: UI.SIZE.cap, weight: '600', color: C.text, shadow: false }));
+        UI.region(cx, cy, cw, ch, { tap: () => { TUNE.mode = i; } });
+      });
+      UI.button(x + W / 2 - 170, y + H - 86, 340, 56, '确 定 调 漂', 'fire', () => {
+        Save.d.tune = { mode: TUNE.mode }; Save.commit();
+        if (typeof Tutorial !== 'undefined') Tutorial.event('B', 'tune');
+        UI.pushToast('已调漂 · ' + TUNE_MODES[TUNE.mode].n.replace(/ /g, ''), C.fire); close();
+      }, { size: UI.SIZE.head, ls: 4 });
       UI.modalEnd();
     }
   };
@@ -878,7 +843,7 @@ const Screens = (() => {
       const W = 760, H = 548, g = UI.ctx, { x, y } = panelXY(W, H); dim(); UI.panel(x, y, W, H, { r: 30 }); UI.ribbon(x + W / 2, y - 76, '钓鱼日记'); closeBtn(x, y, W, () => Game.close());
       const d = Save.d.diary || []; if (!d.length) { UI.empty('book_empty', x + W / 2, y + H / 2 - 30, '还没有出钓记录', '出钓一次，这里就会记下当天的渔获', { size: 150 }); UI.modalEnd(); return; }
       d.slice(0, 6).forEach((e, i) => { const cy = y + 76 + i * 76, dt = new Date(e.t); card(x + 24, cy, W - 48, 70, false);
-        UI.fillRR(x + 36, cy + 15, 40, 40, 12, 'rgba(232,135,28,.12)'); UI.icon('book', x + 56, cy + 35, 22, C.fire);
+        UI.fillRR(x + 36, cy + 15, 40, 40, 12, 'rgba(11,107,144,.12)'); UI.icon('book', x + 56, cy + 35, 22, C.fire);
         UI.text(e.title, x + 90, cy + 25, { size: UI.SIZE.body, weight: '700', ls: 2 }); UI.text(`${dt.getMonth() + 1}/${dt.getDate()} ${('0' + dt.getHours()).slice(-2)}:${('0' + dt.getMinutes()).slice(-2)}  ·  ${e.diff || '—'}  ·  ${e.n} 条`, x + 90, cy + 51, { size: UI.SIZE.cap, color: C.dim, weight: '500', shadow: false });
         const kg = e.log.reduce((a, l) => a + l.kg, 0), big = e.log.reduce((a, l) => l.kg > a.kg ? l : a, { kg: 0 }); UI.text(`总重 ${kg.toFixed(1)} kg`, x + 360, cy + 25, { size: UI.SIZE.label, weight: '700', shadow: false }); if (big.id) UI.text(`最大 ${Data.byId[big.id].name} ${big.kg} kg${big.king ? ' · 鱼王' : ''}`, x + 360, cy + 51, { size: UI.SIZE.cap, color: C.dim, weight: '500', shadow: false }); });
       UI.modalEnd();
@@ -996,7 +961,8 @@ const Screens = (() => {
       const notes = [];
       if (r.mode === 'A') notes.push(`最高闯到第 ${r.levelDone || 1} 关${r.kings ? ' · 鱼王 ' + r.kings + ' 只' : ''}`);
       if (r.mice) notes.push(`误钩老鼠 ${r.mice} 只，扣时 ${r.mice * Data.CFG.penaltyMouse} 秒`); if (r.released) notes.push(`保护物种放生 ${r.released} 条`);
-      if (notes.length) UI.text(notes.join('　'), x + 40, y + 132, { size: UI.SIZE.cap, color: r.mice ? C.coral : C.jade, weight: '700', shadow: false });
+      let nt = notes.join('　'); while (nt.length > 1 && UI.measure(nt, UI.SIZE.cap, '700') > 600) nt = nt.slice(0, -2) + '…';
+      if (notes.length) UI.text(nt, x + 40, y + 132, { size: UI.SIZE.cap, color: r.mice ? C.coral : C.jade, weight: '700', shadow: false });
       if (r.newBest) tag(x + W - 130, y + 32, 84, '新纪录', C.fire); if (r.rodBroken) tag(x + W - 320, y + 32, 180, '鱼竿断裂', C.coral);
       // 渔获网格：只放鱼，3D 缩略图 + 名称 + 数量
       g.save(); UI.rr(x + 24, y + 150, 616, 350, 18); g.clip(); g.fillStyle = 'rgba(255,255,255,.04)'; g.fillRect(x + 24, y + 150, 616, 350);
@@ -1004,17 +970,17 @@ const Screens = (() => {
       list.forEach((f, i) => {
         const cx = x + 36 + (i % 3) * 199, cy = y + 162 + Math.floor(i / 3) * 96;
         card(cx, cy, 197, 86, false); UI.image(img(f.id), cx + 4, cy + 15, 112, 56);
-        UI.text(f.name, cx + 122, cy + 28, { size: UI.SIZE.label, weight: '700' });
-        UI.text('×' + r.caught[f.id], cx + 122, cy + 58, { size: UI.SIZE.head, color: C.fire, weight: '700' });
+        UI.text(f.name, cx + 120, cy + 28, { size: UI.SIZE.cap, weight: '700' });
+        UI.text('×' + r.caught[f.id], cx + 120, cy + 58, { size: UI.SIZE.head, color: C.fire, weight: '700' });
       });
       g.restore();
       // 右栏：渔获单（分享卡同款）+ 分享按钮
       drawReportCard(g, x + 656, y + 24, 400, 362);
       UI.button(x + 656, y + 400, 400, 50, '分享战绩 · 邀请好友', 'fire', shareReport, { size: UI.SIZE.body, ls: 2, icon: 'share', iconSize: 20 });
       // 中间：把本局渔获挑几条放进水族箱（已入仓库，放入即从仓库移入缸里）
-      const keptN = (r.log || []).filter(l => !l.released && l.id).length, tk = Save.d.tank, free = Math.max(0, tk.cap - tk.fish.length);
+      const keptN = (r.log || []).filter(l => l && !l.released && l.id && !l.stored).length, tk = Save.d.tank, free = Math.max(0, tk.cap - tk.fish.length);
       UI.button(x + 380, y + 520, 320, 56, keptN ? `放入水箱 · 余 ${free}` : '放入水箱', keptN && free ? 'jade' : 'dim', () => {
-        if (!keptN) return UI.pushToast('这一局没有可放入的鱼', C.dim);
+        if (!keptN) return UI.pushToast((r.log || []).some(l => l && l.stored) ? '本局渔获已全部放入水箱' : '这一局没有可放入的鱼', C.dim);
         if (!free) return UI.pushToast('水箱已满，先扩容', C.bad);
         Game.open('tankpick');
       }, { size: UI.SIZE.head });
@@ -1031,7 +997,7 @@ const Screens = (() => {
       if (PK.run !== r) { PK.run = r; PK.sel = {}; PK.scroll = 0; }
       const free = Math.max(0, d.tank.cap - d.tank.fish.length);
       const log = (r && r.log) || [];
-      const list = []; log.forEach((l, i) => { if (l && l.id && !l.released && Data.byId[l.id]) list.push({ i, id: l.id, kg: +l.kg || Data.byId[l.id].kg[0] }); });
+      const list = []; log.forEach((l, i) => { if (l && l.id && !l.released && !l.stored && Data.byId[l.id]) list.push({ i, id: l.id, kg: +l.kg || Data.byId[l.id].kg[0], ql: l.ql || 0 }); });
       UI.text(`水箱 ${d.tank.fish.length} / ${d.tank.cap}`, x + 26, y + 30, { size: UI.SIZE.body, weight: '800', color: C.fire });
       UI.text(`本局可放入 ${list.length} 条`, x + 26 + UI.measure(`水箱 ${d.tank.fish.length} / ${d.tank.cap}`, UI.SIZE.body, '800') + 24, y + 30, { size: UI.SIZE.label, color: C.dim, weight: '600', shadow: false });
       const selN = Object.keys(PK.sel).filter(k => PK.sel[k]).length;
@@ -1058,7 +1024,7 @@ const Screens = (() => {
       UI.button(x + 24, y + P.h - 74, 240, 54, '取消', 'ghost', () => Game.close(), { size: UI.SIZE.body });
       UI.button(x + P.w - 344, y + P.h - 74, 320, 54, selN ? `放入水箱 · ${selN} 条` : '选择要养的鱼', selN ? 'jade' : 'dim', () => {
         let ok = 0;
-        list.forEach(l => { if (PK.sel[l.i] && Save.tankStore(l.id, l.kg)) ok++; });
+        list.forEach(l => { if (PK.sel[l.i] && Save.tankStore(l.id, l.kg, l.ql)) { ok++; log[l.i].stored = true; } });
         PK.sel = {}; Game.close();
         UI.pushToast(ok ? `已放入水箱 ${ok} 条` : '放入失败，水箱已满或库存不足', ok ? '#ffe39a' : C.bad);
       }, { size: UI.SIZE.body });

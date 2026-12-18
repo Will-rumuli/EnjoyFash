@@ -7,7 +7,7 @@ const Game = {
     if (key === 'shop' && arg != null) Screens.SH.tab = arg;
     if (key === 'info') this.infoArg = arg || { title: '说明', body: '' };
     if (key === 'confirm') this.confirmArg = arg || { title: '确认', body: '', yes: '确定' };
-    this.modal = key; UI.dirty();
+    this.modal = key; if (typeof Tutorial !== 'undefined') Tutorial.sys(key); UI.dirty();
   },
   close() {
     if (this.modal === 'rank' && typeof Rank !== 'undefined') Rank.close();
@@ -19,6 +19,13 @@ const Game = {
     UI.dirty();
   },
   start(id, scene) {
+    if (id === 'C') {
+      if (!Data.CFG.voyageEnabled || this.mode !== 'menu') return;
+      if (!this.modes.C) this.modes.C = Voyage.create();
+      this.run = null;
+      this.setMode('C');
+      return;
+    }
     if (id === 'B' && !scene) { this.open('scenes'); return; }
     if (Save.rodBroken()) { UI.pushToast('鱼竿已损坏，请先到商城修复', UI.C.bad); Sfx.play('fail'); this.open('shop', 0); return; }
     const cost = id === 'A' ? Data.CFG.costA : Data.CFG.costB;
@@ -29,8 +36,18 @@ const Game = {
     this.run = { mode: id, scene: id === 'B' ? scene : 'lake', caught: {}, mice: 0, bait: null, level: 1, levelDone: 0, kings: 0, hourglass: id === 'A' && Save.d.items.hourglass > 0 };
     if (this.run.hourglass) Save.d.items.hourglass--; Save.commit(); if (Save.flushNow) Save.flushNow();   // 道具已扣：立即落盘
     this.setMode(id);
+    if (typeof Tutorial !== 'undefined') Tutorial.startGuide(id);
   },
-  setMode(m) { if (this.modal === 'rank' && typeof Rank !== 'undefined') Rank.close(); if (this.cur && this.cur.exit) this.cur.exit(); this.mode = m; this.modal = null; this.modalStack.length = 0; this.cur = m === 'menu' ? null : this.modes[m]; if (this.cur) { this.cur.enter(this.run); if (this.prepScene) this.prepScene(this.cur.scene); } this.resize(true); UI.dirty(); },
+  setMode(next) {
+    if (next === 'C' && (!Data.CFG.voyageEnabled || !this.modes.C)) return;
+    if (this.modal === 'rank' && typeof Rank !== 'undefined') Rank.close();
+    if (typeof Tutorial !== 'undefined') Tutorial.clearGuide();
+    if (this.cur && this.cur.exit) this.cur.exit();
+    this.mode = next; this.modal = null; this.modalStack.length = 0;
+    this.cur = next === 'menu' ? null : this.modes[next];
+    if (this.cur) { this.cur.enter(this.run); if (this.prepScene) this.prepScene(this.cur.scene); }
+    this.resize(true); UI.dirty();
+  },
   // 渔获与结算奖励入账（幂等）：endRun 立刻调用，玩家在结果页划掉 App 也不会丢鱼、丢奖励
   // 入库必须走 Save.bankRun：品质溢价额度（rec.u）要与库存同生共死，品质按 run.log 里捕获时摇出的 ql 逐条对应
   settle(r) {
@@ -311,6 +328,7 @@ const Game = {
     Game.resize(true); last = Platform.now(); UI.dirty(); Platform.raf(frame); window.Game = Game;
     // 首次进入必须先同意隐私保护指引；同意后再拉云档并决定是否弹登录
     if (!Save.d.privacyAgreed) { Game.modal = 'privacy'; UI.dirty(); return; }
+    if (typeof Tutorial !== 'undefined' && Tutorial.needIntro()) { Game._tutBoot = true; Tutorial.openIntro(); return; }
     bootCloud();
   }
   let bootTries = 0;
@@ -343,6 +361,7 @@ const Game = {
   function frame() { Platform.raf(frame); tick(); }
   function tick() {
     const now = Platform.now(), raw = (now - last) / 1000, dt = Math.min(.05, raw); last = now; Game.t += dt; const t = Game.t;
+    if (Game._tutBoot && Game.mode === 'menu' && !Game.modal) { Game._tutBoot = false; bootCloud(); }
     // 贴图层每帧重建：主界面轮播的缓动与卡片位置只在 GPU 上改 quad，UI 画布可以完全不动
     UI.beginFrame(); if (Game.mode === 'menu') Screens.menu.tick(dt);
     // Toast 也走贴图层。用真实帧间隔（而不是钳制到 0.05 的逻辑 dt）：掉帧时逻辑 dt 会让 toast 寿命按帧率等比拉长
@@ -372,7 +391,8 @@ const Game = {
     // 按需重绘：只有「正在交互 / 游戏内 HUD 有计时动画 / 有脏标记（toast、面板动画、数值变化）」时才重画。
     // 之前不管有没有变化都每 1/30s 重绘整块 UI 并上传约 10MB 纹理 —— 这是真机卡顿的主因（模拟器桌面 GPU 感觉不到）。
     uiAcc += dt; const uiStep = uiActive ? 0 : 1 / 30;
-    const live = (!Game.modal && Game.mode !== 'menu') || (UI.modalAnimating && UI.modalAnimating());   // 游戏内 HUD 有倒计时/横幅/收线条等持续动画；弹窗入场动效期间也要逐帧重绘
+    const frozen = !Game.modal && Game.cur && Game.cur.frozen;
+    const live = (!Game.modal && Game.mode !== 'menu' && !frozen) || (UI.modalAnimating && UI.modalAnimating());   // 游戏内 HUD 有倒计时/横幅/收线条等持续动画；弹窗入场动效期间也要逐帧重绘
     let redrew = false;
     if (uiAcc >= uiStep && (uiActive || live || UI.isDirty())) {
       const step = Math.min(uiAcc, .1); uiAcc = 0; UI.begin();
@@ -385,7 +405,10 @@ const Game = {
       }
       if (!Game.modal) bgKey = '';
       if (UI.tickModal) UI.tickModal(Game.modal, step);
-      if (Game.modal) Screens[Game.modal].draw(step);
+      if (Game.modal === 'tutorial' && typeof Tutorial !== 'undefined') Tutorial.drawIntro(step);
+      else if (Game.modal) Screens[Game.modal].draw(step);
+      if (!Game.modal && Game.mode !== 'menu' && typeof Tutorial !== 'undefined' && Tutorial.guideActive()) Tutorial.drawGuide(step);
+      if (typeof Tutorial !== 'undefined' && Tutorial.tipActive()) Tutorial.drawTip(step);
       UI.end(); redrew = true;
     } else if (!uiActive && !live && !UI.isDirty()) uiAcc = 0;
     // 贴图层：只在位图换了（卡片聚焦态切换 / 新 toast）时才上传纹理，拖动时零上传
@@ -394,7 +417,10 @@ const Game = {
     if (sps) for (let i = 0; i < sps.length; i++) {
       const s = sps[i], p = s.top ? SP_TOP[nTop++] : SP_LOW[nLow++];
       if (!p) continue;
-      if (p.cv !== s.cv) { p.cv = s.cv; p.t.image = s.cv; p.t.needsUpdate = true; }
+      if (p.cv !== s.cv) {
+        if (p.cv && (p.cv.width !== s.cv.width || p.cv.height !== s.cv.height)) p.t.dispose();
+        p.cv = s.cv; p.t.image = s.cv; p.t.needsUpdate = true;
+      }
       p.q.visible = true; p.m.uniforms.alpha.value = s.a;
       p.q.scale.set(s.w / UI.W * 2, s.h / UI.H * 2, 1);
       p.q.position.set((s.x + s.w / 2) / UI.W * 2 - 1, 1 - (s.y + s.h / 2) / UI.H * 2, -0.5);
@@ -418,7 +444,9 @@ const Game = {
       sharedQuad.position.set((q.x + q.w / 2) / UI.W * 2 - 1, 1 - (q.y + q.h / 2) / UI.H * 2, -0.5);
       sharedMat.uniforms.clipV.value.set(q.v0, q.v1);
     } else sharedQuad.visible = false;
-    Game.post.render(scn, cm, t, !!Game.modal && blur > .8);
+    // 沧海寻墟片头：原生视频层盖在画布上方，3D 场景继续渲染只会和视频解码抢 GPU，这里直接跳过
+    const cine = Game.mode === 'C' && Game.cur && !!Game.cur.movie;
+    if (!cine) Game.post.render(scn, cm, t, frozen || (!!Game.modal && blur > .8));
     // UI 用直通着色器叠在最上层（材质里不做色调映射/色彩空间转换），autoClear 关掉以免盖掉 3D
     renderer.autoClear = false; renderer.render(uiScene, uiCam); renderer.autoClear = true;
     Gfx.frame();

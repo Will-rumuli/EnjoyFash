@@ -17,7 +17,8 @@ const Quests = (() => {
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const DAILY_N = 5;   // 每日任务条数：genDaily 按它生成，Save.norm 用它校验坏档
   const pad2 = n => (n < 10 ? '0' + n : '' + n);
-  const dstr = ts => Save.dayStr(ts);   // 本地自然日字符串（单一口径在 Save）
+  const nowT = () => (typeof Cloud !== 'undefined' && Cloud.now) ? Cloud.now() : Date.now();   // 统一用服务器时间，防改手机时间刷每日/签到
+  const dstr = ts => Save.dayStr(ts === undefined ? nowT() : ts);   // 自然日字符串（单一口径在 Save）
   // 兼容旧格式（2026-12-8）与坏值，统一成补零后的日期串，便于跨天比较
   const dayOf = s => { const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(s || '').trim()); return m ? m[1] + '-' + pad2(+m[2]) + '-' + pad2(+m[3]) : ''; };
   const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
@@ -83,7 +84,7 @@ const Quests = (() => {
   // 防止来回改系统日期或卡零点反复刷任务/宝箱。条数不对的坏档（如 daily: []）一律重生成。
   const MIN_GAP = 4 * 3600 * 1000;
   function ensure() {
-    const q = st(), day = dstr(), now = Date.now();
+    const q = st(), day = dstr(), now = nowT();
     if (q.dayTs === undefined) q.dayTs = 0;
     if (!Array.isArray(q.daily) || q.daily.length !== DAILY_N) { q.day = day; q.dayTs = now; q.daily = genDaily(day); q.chest = false; Save.commit(); return q; }
     // 老存档没有日期串（或旧格式 2026-12-8）：用 dayTs 推算/归一一次，避免当天进度被白白重置
@@ -95,26 +96,31 @@ const Quests = (() => {
   }
   const CHEST = R(600, 12, 'energy', 1);
 
-  // ---------- 新手七天签到：每天限领一次，领满 7 天结束 ----------
+  // ---------- 七日签到：7 天一轮循环领取（每天限领一次） ----------
   const SIGN = [R(120, 2), R(150, 2), R(200, 3), R(240, 3), R(300, 4), R(400, 5), R(600, 8, 'energy', 1)];
   function signState() { const d = Save.d; if (!d.sign || typeof d.sign.n !== 'number') d.sign = { n: 0, last: '', ts: 0 }; if (typeof d.sign.ts !== 'number') d.sign.ts = 0; return d.sign; }
   // 同一设备 20 小时内只能签到一次；时间回拨时直接视为已签，防止反复领取
   function signUsed() {
-    const s = signState(), now = Date.now();
+    const s = signState(), now = nowT();
     if (!s.ts) return dayOf(s.last) === dstr();
     return now < s.ts || now - s.ts < 20 * 3600 * 1000;
   }
   function signList() {
-    const s = signState(), used = signUsed(), all = s.n >= SIGN.length;
-    return SIGN.map((r, i) => ({ day: i + 1, rew: r, done: i < s.n, can: !all && i === s.n && !used, wait: i === s.n && used }));
+    const s = signState(), used = signUsed(), pos = s.n % SIGN.length;
+    return SIGN.map((r, i) => ({ day: i + 1, rew: r, done: i < pos, can: i === pos && !used, wait: i === pos && used }));
   }
-  function claimSign() { const s = signState(); if (s.n >= SIGN.length || signUsed()) return false; const r = SIGN[s.n]; s.n++; s.last = dstr(); s.ts = Date.now(); give(r); return true; }
-  // 七日签满后转为每日签到：每天一次小额金币
+  function claimSign() { const s = signState(); if (signUsed()) return false; const r = SIGN[s.n % SIGN.length]; s.n++; s.last = dstr(); s.ts = nowT(); give(r); return true; }
   const SIGN_DAILY = R(50, 0);
-  const signDone = () => signState().n >= SIGN.length;
-  const dailySignReady = () => { const s = signState(); return s.n >= SIGN.length && !signUsed(); };
-  function claimDailySign() { if (!dailySignReady()) return false; const s = signState(); s.last = dstr(); s.ts = Date.now(); give(SIGN_DAILY); return true; }
-  const signReady = () => signDone() ? dailySignReady() : signList().some(x => x.can);
+  const signDone = () => false;   // 不再转为旧版每日小额签到，统一按 7 日循环展示
+  const dailySignReady = () => false;
+  function claimDailySign() { return false; }
+  const signReady = () => signList().some(x => x.can);
+  // 每日天气任务可完成保障：当天有未完成的雨天/雾天任务时，垂钓开局优先安排对应天气
+  function wantWeather() {
+    const q = ensure();
+    for (const w of ['rain', 'fog']) { const t = q.daily.find(x => x.k === w && !x.claimed && x.prog < x.tgt); if (t) return w; }
+    return '';
+  }
 
   // ---------- achievements ----------
   const cnt = k => st().c[k] || 0, nkeys = o => { let n = 0; for (const k in o) if (o[k]) n++; return n; };
@@ -178,7 +184,7 @@ const Quests = (() => {
   function claimColl(id) { const a = collList().find(x => x.id === id); if (!a || !a.can) return false; st().coll[id] = 1; give(a.rew); return true; }
   // 菜单每帧都会问一次红点数量，做 400ms 缓存，避免每帧重建全部任务列表
   function pending() {
-    const now = Date.now(); if (pendT && now - pendT < 400) return pendN;
+    const now = nowT(); if (pendT && now - pendT < 400) return pendN;
     const q = ensure(); let n = 0; for (const t of q.daily) if (!t.claimed && t.prog >= t.tgt) n++; if (chestReady()) n++; for (const a of achList()) if (a.can) n++; for (const a of growList()) if (a.can) n++; for (const a of collList()) if (a.can) n++; if (signReady()) n++;
     pendT = now; pendN = n; return n;
   }
@@ -202,7 +208,7 @@ const Quests = (() => {
     pendT = 0; Save.commit();
     if (type === 'run') Save.flushNow();   // 结算属于关键节点：立即落盘，不等节流定时器
   }
-  return { QNAMES, QCOL, QMUL, GEARS, INAME, CHEST, DAILY_N, event, rollQuality, bonusFor, bankQuality, daily: () => ensure().daily, dailyText, claimDaily, chestReady, claimChest, chestClaimed: () => ensure().chest, achList, claimAch, growList, collList, claimGrow, claimColl, signList, claimSign, signDone, signReady, SIGN_DAILY, dailySignReady, claimDailySign, pending, rewText, give, TBN };
+  return { QNAMES, QCOL, QMUL, GEARS, INAME, CHEST, DAILY_N, event, rollQuality, bonusFor, bankQuality, daily: () => ensure().daily, dailyText, claimDaily, chestReady, claimChest, chestClaimed: () => ensure().chest, achList, claimAch, growList, collList, claimGrow, claimColl, signList, claimSign, signDone, signReady, SIGN_DAILY, dailySignReady, claimDailySign, wantWeather, pending, rewText, give, TBN };
 })();
 
 // 微信小游戏：模块作用域内声明不会自动全局，这里显式挂到 GameGlobal 供其他源文件按原有顺序访问

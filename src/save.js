@@ -3,14 +3,19 @@
 const Save = (() => {
   // 存档分槽：游客档 + 每个微信账号独立档；退出登录后回到游客档，避免串号
   const K_GUEST = 'mhye_guest_v3', K_ACCT = 'mhye_acct_', K_LEGACY = 'mhye_save_v3', K_SESSION = 'mhye_session', K_PREFS = 'mhye_prefs', K_PEND = 'mhye_pending_', K_REP = 'mhye_repaired_';
-  const def = () => ({ name: '摸鱼小能手', lv: 1, exp: 0, coins: 0, gems: 0, energy: 100, energyAt: Date.now(), inv: {}, seen: {}, caught: {}, rod: 'bamboo', hook: 'iron', ownRods: ['bamboo'], ownHooks: ['iron'], baits: { worm: 30 }, bait: 'worm', items: { energy: 0, hourglass: 0 }, sound: true, gq: 1, best: { A: 0, B: 0 }, bestLv: 0, broken: {}, sign: { n: 0, last: '' }, uuid: '', updatedAt: 0, syncAt: 0, skipLogin: false, privacyAgreed: false, loginPrompted: false, cloudAsked: false, tank: { cap: 10, n: 0, at: Date.now(), fish: [] }, rot: {} });
+  const def = () => ({ name: '摸鱼小能手', lv: 1, exp: 0, coins: 0, gems: 0, energy: 100, energyAt: Date.now(), inv: {}, seen: {}, caught: {}, rod: 'bamboo', hook: 'iron', ownRods: ['bamboo'], ownHooks: ['iron'], baits: { worm: 30 }, bait: 'worm', items: { energy: 0, hourglass: 0 }, sound: true, gq: 1, best: { A: 0, B: 0 }, bestLv: 0, broken: {}, sign: { n: 0, last: '' }, uuid: '', updatedAt: 0, syncAt: 0, skipLogin: false, privacyAgreed: false, loginPrompted: false, cloudAsked: false, tank: { cap: 10, n: 0, at: Date.now(), fish: [], inc: 0 }, rot: {}, tut: { intro: false, A: false, B: false, warehouse: false, shop: false, tank: false, codex: false, tasks: false, sign: false, tune: false } });
   // 数量类字段统一归一为“非负整数”：旧档/坏档里的字符串、null、NaN 一并清掉。
   // 否则一次异常写入就会把金币/库存/任务进度变成 NaN，并被当成正常存档同步到云端。
   const num = (v, d0) => { const n = Math.floor(Number(v)); return isFinite(n) && n >= 0 ? n : (d0 || 0); };
   const TANK_DEAD = 24 * 3600;   // 断粮多久算饿死（秒）
+  const TANK_GROW_MAX = .35;     // 入缸后最多增重 35%（且不能超过品种极限体重）
+  // 每条鱼的增重上限：受品种极限体重和 35% 上限双重约束，大鱼/接近极限的鱼几乎长不动
+  const tankGrowCap = (sp, kg) => !sp ? 0 : Math.max(0, Math.min(TANK_GROW_MAX, (sp.kg[1] - kg) / Math.max(.01, kg)));
   const cmap = m => { const o = {}; if (m && typeof m === 'object') for (const k in m) o[k] = num(m[k], 0); return o; };
   // 本地时区的自然日字符串（如 2026-12-08）：每日任务刷新与签到共用，quests.js 通过 Save.dayStr 取用（单一口径）
   const dayStr = ts => { const t = ts ? new Date(ts) : new Date(), p = n => (n < 10 ? '0' : '') + n; return t.getFullYear() + '-' + p(t.getMonth() + 1) + '-' + p(t.getDate()); };
+  // 时间口径统一：云函数返回 serverNow 后以服务器时间为准，防止改手机时间刷体力/每日/签到
+  const nowTs = () => (typeof Cloud !== 'undefined' && Cloud.now) ? Cloud.now() : Date.now();
   const norm = (src) => {
     const x = Object.assign(def(), src || {});
     const EMAX = (typeof Data !== 'undefined' && Data.CFG) ? Data.CFG.energyMax : 100;
@@ -30,11 +35,12 @@ const Save = (() => {
     if (!Array.isArray(x.diary)) x.diary = [];
     // 水族箱：容量夹在 10~30，逐条校验鱼（品种必须存在，体重/肥度/饱食度夹紧），坏档不会让整箱失效
     const tk = (x.tank && typeof x.tank === 'object') ? x.tank : {};
-    x.tank = { cap: Math.max(10, Math.min(30, num(tk.cap, 10) || 10)), n: num(tk.n, 0), at: +tk.at || Date.now(), fish: [] };
+    x.tank = { cap: Math.max(10, Math.min(30, num(tk.cap, 10) || 10)), n: num(tk.n, 0), at: +tk.at || Date.now(), fish: [], inc: Math.max(0, +tk.inc || 0) };
     if (Array.isArray(tk.fish)) for (const f of tk.fish) {
       if (!f || typeof Data === 'undefined' || !Data.byId || !Data.byId[f.id]) continue;
       const kg = Math.max(.01, +(+f.kg || 0) || Data.byId[f.id].kg[0]);
-      x.tank.fish.push({ u: num(f.u, 0) || (x.tank.n = (x.tank.n || 0) + 1), id: f.id, kg, grow: Math.max(0, Math.min(.8, +(+f.grow || 0))), sat: Math.max(-90000, Math.min(12 * 3600, +(+f.sat || 0))) });
+      const gc = tankGrowCap(Data.byId[f.id], kg);
+      x.tank.fish.push({ u: num(f.u, 0) || (x.tank.n = (x.tank.n || 0) + 1), id: f.id, kg, grow: Math.max(0, Math.min(gc, +(+f.grow || 0))), sat: Math.max(-90000, Math.min(24 * 3600, +(+f.sat || 0))) });
     }
     x.tank.fish.length = Math.min(x.tank.fish.length, x.tank.cap);
     x.rot = cmap(x.rot);
@@ -68,7 +74,17 @@ const Save = (() => {
     // 画质档位（0 低 / 1 中 / 2 高）：只属于这台设备，走 PREF_KEYS，坏值一律夹回合法范围
     if (x.gq !== undefined) x.gq = Math.max(0, Math.min(2, num(x.gq, 1)));
     if (x.sign && typeof x.sign === 'object') x.sign.n = num(x.sign.n, 0);
-    if (x.tune && typeof x.tune.marks !== 'number') delete x.tune;
+    // 调漂改为三档灵/钝：兼容旧档 marks（目数）迁移为 mode（0 轻灵 / 1 标准 / 2 重钝）
+    if (x.tune && typeof x.tune === 'object') {
+      if (typeof x.tune.mode === 'number') x.tune = { mode: Math.max(0, Math.min(2, Math.floor(x.tune.mode))) };
+      else if (typeof x.tune.marks === 'number') x.tune = { mode: x.tune.marks <= 2 ? 2 : x.tune.marks >= 3.5 ? 0 : 1 };
+      else delete x.tune;
+    } else if (x.tune !== undefined) delete x.tune;
+    // 新手教程进度：统一为布尔字段；老玩家（旧档无 tut 且 lv>1）直接视为已看过，不强制重看
+    const hasTut = !!(src && src.tut && typeof src.tut === 'object');
+    const tt = hasTut ? src.tut : {};
+    x.tut = { intro: !!tt.intro, A: !!tt.A, B: !!tt.B, warehouse: !!tt.warehouse, shop: !!tt.shop, tank: !!tt.tank, codex: !!tt.codex, tasks: !!tt.tasks, sign: !!tt.sign, tune: !!tt.tune };
+    if (!hasTut && x.lv > 1) x.tut.intro = x.tut.A = x.tut.B = true;
     let gd = 0; while (x.exp >= 100 + (x.lv - 1) * 60 && gd++ < 999) { x.exp -= 100 + (x.lv - 1) * 60; x.lv++; }
     return x;
   };
@@ -137,7 +153,7 @@ const Save = (() => {
     // 任何一次数据变化：标记“待上传”交给云端同步，并在内存里标 dirty，由 400ms 定时器合并落盘；
     // 关键节点与扣款类操作必须紧跟 flushNow()，否则进程被杀会丢数据。
     commit() {
-      d.updatedAt = Date.now(); S.setPending(true); savePrefs(d); dirty = true;
+      d.updatedAt = nowTs(); S.setPending(true); savePrefs(d); dirty = true;
       if (!flushT) { if (typeof setTimeout !== 'function') S.flushNow(); else flushT = setTimeout(() => { flushT = 0; S.flushNow(); }, FLUSH_MS); }
       if (typeof Cloud !== 'undefined') Cloud.touch();
     },
@@ -158,10 +174,10 @@ const Save = (() => {
     confirmRepairs(snap) { if (session !== 'account' || !acct) return; const r = S.repairs(); let ch = false; for (const id in r) if (!snap.broken || !snap.broken[id]) { delete r[id]; ch = true; } if (ch) Platform.save(K_REP + acct, r); },
     // 采用存档后重新应用本机已付费的修理（返回是否改动过，需要再上传）
     applyRepairs() { if (session !== 'account' || !acct) return false; const r = S.repairs(); let ch = false; for (const id in r) if (d.broken[id]) { delete d.broken[id]; ch = true; } return ch; },
-    tickEnergy() { const max = Data.CFG.energyMax, per = Data.CFG.energyRegenSec * 1000, now = Date.now(); if (d.energy >= max) { d.energyAt = now; return; }
+    tickEnergy() { const max = Data.CFG.energyMax, per = Data.CFG.energyRegenSec * 1000, now = nowTs(); if (d.energy >= max) { d.energyAt = now; return; }
       const n = Math.floor((now - d.energyAt) / per); if (n > 0) { d.energy = Math.min(max, d.energy + n); d.energyAt += n * per; if (d.energy >= max) d.energyAt = now; } },
-    energyIn() { const per = Data.CFG.energyRegenSec * 1000, r = per - (Date.now() - d.energyAt); return Math.max(0, Math.ceil(r / 1000)); },
-    spendEnergy(n) { S.tickEnergy(); if (S.inf) return true; if (d.energy < n) return false; if (d.energy >= Data.CFG.energyMax) d.energyAt = Date.now(); d.energy -= n; S.commit(); S.flushNow(); return true; },
+    energyIn() { const per = Data.CFG.energyRegenSec * 1000, r = per - (nowTs() - d.energyAt); return Math.max(0, Math.ceil(r / 1000)); },
+    spendEnergy(n) { S.tickEnergy(); if (S.inf) return true; if (d.energy < n) return false; if (d.energy >= Data.CFG.energyMax) d.energyAt = nowTs(); d.energy -= n; S.commit(); S.flushNow(); return true; },
     // 鱼入库：品质溢价额度（rec.u）必须与库存同生共死 —— 只有真正入库的鱼才记品质，
     // 避免“放弃结算 → 有溢价额度却没有对应库存”之后卖同种普通鱼白领溢价。d.caught 改为捕获时累加（见 Quests.event）。
     addFish(id, n = 1, quality = 0) { d.inv[id] = (d.inv[id] || 0) + n; d.seen[id] = true; S.addExp(S.expFor(id) * n); if (typeof Quests !== 'undefined') Quests.bankQuality(id, quality, n); },
@@ -205,13 +221,14 @@ const Save = (() => {
       if (g > 0) { if (!S.inf) d.coins += g; if (typeof Quests !== 'undefined') Quests.event('sell', { gold: g }); else S.commit(); S.flushNow(); }
       return g;
     },
-    invCount() { let n = 0; for (const k in d.inv) n += d.inv[k] || 0; return n; },
+    // 仓库鱼总数：新鲜鱼 + 臭鱼都算库存（臭鱼仍单独存放、单独低价处理）
+    invCount() { let n = 0; for (const k in d.inv) n += d.inv[k] || 0; for (const k in d.rot) n += d.rot[k] || 0; return n; },
     rod() { return find(Data.RODS, d.rod) || Data.RODS[0]; }, hook() { return find(Data.HOOKS, d.hook) || Data.HOOKS[0]; },
     // 鱼竿耐久：用力过猛会断竿，断竿后不能出钓，需要在商城花钱修复或购买新竿
     rodBroken(id) { return !!d.broken[id || d.rod]; },
     breakRod(id) { id = id || d.rod; d.broken[id] = true; S.clearRepaired(id); S.commit(); S.flushNow(); if (typeof Cloud !== 'undefined') Cloud.flushNow(); },
-    // 修复价 = 竿价 18%，最低 50 金币（青竹竿等低价竿也要收费）
-    repairCost(id) { const r = find(Data.RODS, id) || Data.RODS[0]; return Math.max(50, Math.round((r.price || 0) * .18)); },
+    // 修复价 = 竿价 10%，最低 40 金币（青竹竿等低价竿也要收费）
+    repairCost(id) { const r = find(Data.RODS, id) || Data.RODS[0]; return Math.max(40, Math.round((r.price || 0) * .1)); },
     repairRod(id) { id = id || d.rod; if (!d.broken[id]) return '无需修复'; const c = S.repairCost(id); if (d.coins < c) return '金币不足'; d.coins -= c; delete d.broken[id]; S.markRepaired(id); if (!d.ownRods.includes(id)) d.ownRods.push(id); S.commit(); S.flushNow(); if (typeof Cloud !== 'undefined') Cloud.flushNow(); return null; },
     bait() { return d.bait ? find(Data.BAITS, d.bait) : null; },
     baitLeft() { return d.bait ? (d.baits[d.bait] || 0) : 0; },
@@ -237,7 +254,7 @@ const Save = (() => {
         // 当前饵已用完时，买到的新饵自动装备，避免“买了却还在用空饵”
         if (!d.bait || (d.baits[d.bait] || 0) <= 0) d.bait = item.id;
       }
-      else if (item.id === 'refill') { d.energy = Data.CFG.energyMax; d.energyAt = Date.now(); }
+      else if (item.id === 'refill') { d.energy = Data.CFG.energyMax; d.energyAt = nowTs(); }
       else d.items[item.id] = (d.items[item.id] || 0) + qty;
       if (typeof Quests !== 'undefined') Quests.event('buy', { gold: coin }); else S.commit();
       S.flushNow();   // 扣款类操作：立即落盘，绝不能出现“已扣款但没落盘”
@@ -247,33 +264,61 @@ const Save = (() => {
     spendItem(id) { if ((d.items[id] || 0) <= 0) return false; d.items[id]--; S.commit(); S.flushNow(); return true; },
     useItem(id) { if ((d.items[id] || 0) <= 0) return false; if (id === 'energy') { if (d.energy >= Data.CFG.energyMax) return false; d.energy = Math.min(Data.CFG.energyMax, d.energy + 30); } else return false; d.items[id]--; S.commit(); S.flushNow(); return true; },
     // ---------- 水族箱 ----------
-    // 每条鱼独立记录：kg 入箱体重、grow 增肥比例（0~.8）、sat 剩余饱食秒数（饿过头 24 小时死亡）
+    // 每条鱼独立记录：kg 入箱体重、grow 增重比例（0~品种上限）、sat 剩余饱食秒数（饿过头 24 小时死亡）
     tankDead(f) { return f.sat <= -TANK_DEAD; },
-    tankNeed(f) { return 1 + (f.kg >= 1 ? 1 : 0) + (f.kg >= 5 ? 1 : 0); },
-    tankFeedSecs(f) { return (6 + Math.min(6, f.kg)) * 3600; },
-    tankKg(f) { return f.kg * (1 + f.grow); },
-    // 离线结算：饱食度随时间消耗，吃饱的时间里鱼慢慢增肥
+    // 鱼粮按当前体重消耗：1.5kg 以下 1 份，1.5~6kg 2 份，6kg 以上 3 份
+    tankNeed(f) { const kg = S.tankKg(f); return 1 + (kg >= 1.5 ? 1 : 0) + (kg >= 6 ? 1 : 0); },
+    // 饱食上限随体重增加：12~24 小时，投喂一次补充半份上限
+    tankFeedSecs(f) { return (12 + Math.min(12, S.tankKg(f))) * 3600; },
+    tankMaxGrow(f) { return tankGrowCap(Data.byId[f.id], f.kg); },
+    tankKg(f) { return f.kg * (1 + (f.grow || 0)); },
+    // 离线结算：饱食度随时间消耗，吃饱的时间里鱼慢慢增重（越接近上限长得越慢）；
+    // 活鱼按售价 1%/小时累计被动收益到 tank.inc 供领取
     tankTick(quiet) {
-      const tk = d.tank, now = Date.now(), e = Math.max(0, (now - tk.at) / 1000);
+      const tk = d.tank, now = nowTs(), e = Math.max(0, (now - tk.at) / 1000);
       if (e < 1) return; tk.at = now;
+      let val = 0;
       for (const f of tk.fish) {
-        if (f.sat > 0) f.grow = Math.min(.8, f.grow + Math.min(e, f.sat) / 3600 * .015);
+        if (!S.tankDead(f) && f.sat > 0) {
+          val += S.tankPrice(f);
+          const mg = S.tankMaxGrow(f);
+          // 增长速度随接近品种/增重上限线性递减，且最多只增重到上限，不会无限长大
+          if (mg > 0 && f.grow < mg) f.grow = Math.min(mg, f.grow + (Math.min(e, f.sat) / 3600) * .015 * (1 - f.grow / mg));
+        }
         f.sat = Math.max(f.sat - e, -TANK_DEAD - 1);
       }
+      if (val > 0) tk.inc = Math.min(1e6, (tk.inc || 0) + val * .01 * (e / 3600));
       if (!quiet) S.commit();
     },
+    // 领取水族箱被动收益
+    tankClaimInc() {
+      const g = Math.floor(d.tank.inc || 0); if (g <= 0) return 0;
+      d.tank.inc -= g; if (!S.inf) d.coins += g;
+      S.commit(); S.flushNow(); return g;
+    },
     // 从仓库移一条鱼进水箱（结算页的「放入水箱」也走这里）：库存不足或水箱满都会失败
-    tankStore(id, kg) {
+    // ql 为该条鱼的品质（0~3）：移出仓库时同步扣掉对应品质溢价额度，避免重复领取溢价
+    tankStore(id, kg, ql) {
       if (!Data.byId[id] || (d.inv[id] || 0) <= 0 || d.tank.fish.length >= d.tank.cap) return false;
       d.inv[id]--;
+      const r = d.rec && d.rec[id];
+      if (r && Array.isArray(r.u)) {
+        let idx = (ql >= 1 && ql <= 3) ? ql - 1 : -1;
+        if (idx < 0 || !(r.u[idx] > 0)) { idx = -1; for (let i = 2; i >= 0; i--) if (r.u[i] > 0) { idx = i; break; } }
+        if (idx >= 0) r.u[idx] = Math.max(0, r.u[idx] - 1);
+      }
       const k = Math.max(.01, +kg || Data.byId[id].kg[0]);
-      d.tank.fish.push({ u: ++d.tank.n, id, kg: k, grow: 0, sat: S.tankFeedSecs({ kg: k }) });
+      const f = { u: ++d.tank.n, id, kg: k, grow: 0, sat: 0 }; f.sat = S.tankFeedSecs(f);
+      d.tank.fish.push(f);
       S.commit(); S.flushNow(); return true;
     },
     tankFeed(u) {
       const f = d.tank.fish.find(x => x.u === u); if (!f || S.tankDead(f)) return 0;
       const need = S.tankNeed(f); if ((d.items.feed || 0) < need) return 0;
-      d.items.feed -= need; f.sat = S.tankFeedSecs(f);
+      d.items.feed -= need;
+      // 投喂改为累加饱食度（每次补半份上限），避免鱼还剩很多饱食时投喂被整份覆盖浪费
+      const maxSat = S.tankFeedSecs(f);
+      f.sat = Math.min(maxSat, Math.max(0, f.sat) + maxSat * .5);
       S.commit(); S.flushNow(); return need;
     },
     // 一键投喂：只喂饱食度低于 35% 的活鱼，返回消耗的鱼粮份数
@@ -282,11 +327,12 @@ const Save = (() => {
       for (const f of d.tank.fish) if (!S.tankDead(f) && f.sat < S.tankFeedSecs(f) * .35) { const k = S.tankFeed(f.u); n += k; }
       return n;
     },
-    // 水族箱售价：按体重在种内区间的位置 + 增肥比例计价，比直接入库更值钱
+    // 水族箱售价：基础价 ×（体型位置溢价 1~1.25 倍）×（1 + 增重比例）
+    // 增重比例有品种上限，售价不会无限增长；入缸即卖也不会低于仓库基础价
     tankPrice(f) {
       const g = Data.byId[f.id]; if (!g) return 0;
       const ratio = Math.max(0, Math.min(1, f.kg / Math.max(.01, g.kg[1])));
-      return Math.max(1, Math.round(g.price * (.6 + .6 * ratio) * (1 + f.grow)));
+      return Math.max(1, Math.round(g.price * (1 + .25 * ratio) * (1 + (f.grow || 0))));
     },
     tankSell(u) {
       const i = d.tank.fish.findIndex(x => x.u === u); if (i < 0) return 0;
