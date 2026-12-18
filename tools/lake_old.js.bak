@@ -1,0 +1,100 @@
+'use strict';
+// lake.js — the sunny-lake world shared by the main menu backdrop and the 垂钓 (shallow-water fishing) mode:
+// drifting-cloud sky, wave-displaced water, hazy hill ring, tropical islets (palms), swaying broadleaf forest, textured bank with grass.
+const Lake = (() => {
+  const V3 = THREE.Vector3, lerp = PG.lerp, clamp = PG.clamp;
+  // tileable ground detail: fine noise + blades + pebbles, drawn once
+  function groundTex() {
+    const c = Platform.createCanvas(256, 256), g = c.getContext('2d'), R = PG.rng(12), img = g.createImageData(256, 256);
+    for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) { const n = .5 * PG.noise3(x * .08 % 20, y * .08 % 20, 1) + .3 * PG.noise3(x * .3, y * .3, 4) + .2 * R(), k = 150 + 100 * n, i = (y * 256 + x) * 4; img.data[i] = k; img.data[i + 1] = k; img.data[i + 2] = k; img.data[i + 3] = 255; }
+    g.putImageData(img, 0, 0); for (let i = 0; i < 900; i++) { const x = R() * 256, y = R() * 256, l = 3 + R() * 8, a = (R() - .5) * 1.2; g.strokeStyle = R() < .5 ? 'rgba(255,255,255,.18)' : 'rgba(0,0,0,.2)'; g.lineWidth = 1; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.sin(a) * l, y - Math.cos(a) * l); g.stroke(); }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+  }
+  function create(renderer) {
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(58, 16 / 9, .1, 4000);
+    const sky = PG.sky(); scene.add(sky.mesh);
+    const near = PG.water(300, 220, 1, { uSun: sky.U.uSun }), U2 = Object.assign({}, near.U, { uDisp: { value: 0 } }), far = PG.water(6000, 2, 0, U2); far.mesh.position.y = -.08; scene.add(near.mesh, far.mesh);
+    const SUN = sky.U.uSun.value;
+    const sun = new THREE.DirectionalLight(0xfff1dc, 3.6); sun.position.copy(SUN).multiplyScalar(100); scene.add(sun, sun.target);
+    sun.shadow.mapSize.set(2048, 2048); const sc_ = sun.shadow.camera; sc_.left = -26; sc_.right = 26; sc_.top = 26; sc_.bottom = -26; sc_.near = 1; sc_.far = 260; sun.shadow.bias = -.0004; sun.shadow.normalBias = .04;
+    const hemi = new THREE.HemisphereLight(0xa6c8f0, 0x5d6a3c, 1.0); scene.add(hemi);
+    scene.fog = new THREE.Fog(0x80b6e8, 160, 1500);
+    try { const pm = new THREE.PMREMGenerator(renderer), es = new THREE.Scene(); es.add(new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), sky.mesh.material)); scene.environment = pm.fromScene(es, 0, .1, 100).texture; scene.environmentIntensity = .6; pm.dispose(); } catch (e) { }
+
+    // ---- hill ring: forested green near, blue haze far ----
+    { const NA = 240, NR = 8, pos = [], col = [], idx = [];
+      for (let r = 0; r < NR; r++) for (let a = 0; a <= NA; a++) { const th = a / NA * Math.PI * 2, rad = 330 + r * 60, k = r / (NR - 1);
+        const ridge = PG.fbm(Math.cos(th) * 1.7 + 5, Math.sin(th) * 1.7 + 5, k * 1.5, 4), h = r === 0 ? -1 : (14 + 150 * Math.pow(ridge, 1.7)) * Math.pow(k, .85) + PG.fbm(th * 9, r, 2, 3) * 14;
+        pos.push(Math.cos(th) * rad, h, Math.sin(th) * rad);
+        const hz = clamp(k * 1.2), mott = .65 + .7 * PG.fbm(th * 40, r * 3, 1, 3), fg = [.05 * mott, .13 * mott, .035 * mott], haze = [.30, .45, .66], g = [lerp(fg[0], haze[0], hz), lerp(fg[1], haze[1], hz), lerp(fg[2], haze[2], hz)]; col.push(...g); }
+      for (let r = 0; r < NR - 1; r++) for (let a = 0; a < NA; a++) { const i = r * (NA + 1) + a, j = i + NA + 1; idx.push(i, i + 1, j, i + 1, j + 1, j); }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx); g.computeVertexNormals();
+      scene.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }))); }
+    // ---- vegetation ----
+    const R = PG.rng(9), forests = [];
+    { // far tree line on the hills (cheap crowns)
+      const vars = Trees.variants('broadleaf', 3, 100, { cards: 140, cs: 2.6, h: 10, branches: 6 }), places = [];
+      for (let i = 0; i < 150; i++) { const th = R() * 6.283, rad = 320 + R() * 40; places.push({ x: Math.cos(th) * rad, y: 2 + R() * 6, z: Math.sin(th) * rad, s: 3 + R() * 2.5, ry: R() * 6 }); }
+      forests.push(Trees.forest(scene, vars, places)); }
+    // tropical islets: sand + low grass cap, palms and a few broadleaf
+    const isl = [[8, -112, 18], [-26, -96, 16], [66, -140, 22], [-78, -64, 12], [122, -86, 16], [40, -170, 14]], palmVars = Trees.variants('palm', 3, 40, {}), leafVars = Trees.variants('broadleaf', 2, 70, { cards: 420, cs: 1.0, h: 8 });
+    { const sandM = new THREE.MeshStandardMaterial({ color: new THREE.Color(.78, .66, .45), roughness: 1 }), grassM = new THREE.MeshStandardMaterial({ color: new THREE.Color(.20, .36, .12).convertSRGBToLinear(), roughness: 1 }), palms = [], broads = [];
+      for (const [x, z, r] of isl) {
+        const g = new THREE.SphereGeometry(r, 40, 12, 0, 6.3, 0, 1.35), p = g.attributes.position; for (let i = 0; i < p.count; i++) { const a = Math.atan2(p.getZ(i), p.getX(i)), d = 1 + (PG.fbm(Math.cos(a) * 2 + x, Math.sin(a) * 2 + z, 1, 3) - .5) * .5; p.setXYZ(i, p.getX(i) * d, p.getY(i), p.getZ(i) * d); } g.computeVertexNormals();
+        const sand = new THREE.Mesh(g, sandM); sand.scale.set(1, .22, 1); sand.position.set(x, -.9, z); scene.add(sand);
+        const cap = new THREE.Mesh(g, grassM); cap.scale.set(.66, .22, .66); cap.position.set(x, -.62, z); scene.add(cap);
+        const n = Math.round(r * .55); for (let i = 0; i < n; i++) { const a = R() * 6.28, d = Math.sqrt(R()) * r * .62; (R() < .65 ? palms : broads).push({ x: x + Math.cos(a) * d, y: .55, z: z + Math.sin(a) * d, s: .9 + R() * .5, ry: R() * 6 }); } }
+      forests.push(Trees.forest(scene, palmVars, palms), Trees.forest(scene, leafVars, broads)); }
+
+    // ---- bank (only for 垂钓) ----
+    const bank = new THREE.Group(); scene.add(bank);
+    const GU = { uT: { value: 0 }, uWind: { value: .1 } };
+    const bankH = (x, z) => -1.3 + 1.7 * PG.sm(-4, 8, z) + 1.2 * PG.sm(8, 30, z) + (PG.fbm(x * .15, z * .15, 3, 3) - .5) * .6 * PG.sm(0, 8, z) + Math.sin(x * .2) * .25 * PG.sm(-2, 6, z);
+    { const NX = 150, NZ = 120, pos = [], col = [], uv = [], idx = [], gt = groundTex();
+      for (let j = 0; j <= NZ; j++) for (let i = 0; i <= NX; i++) { const x = -45 + i * 90 / NX, z = -6 + j * 70 / NZ, y = bankH(x, z); pos.push(x, y, z); uv.push(x / 2.2, z / 2.2);
+        const sand = PG.sm(-.15, .5, -y + .25), wet = PG.sm(-.9, -.2, y), n1 = PG.noise3(x * .35, z * .35, 2), n2 = PG.noise3(x * .09, z * .09, 4), dry = PG.noise3(x * .6, z * .6, 8),
+          gr = Util.lin(lerp(.20, .34, n1) * (.7 + .5 * n2), lerp(.34, .5, n1) * (.7 + .5 * n2), lerp(.08, .14, n1)), sd = Util.lin(.86, .76, .56), md = Util.lin(.42, .34, .22), s2 = lerp(1, .72, wet);
+        const base = [lerp(gr[0], md[0], dry * .35), lerp(gr[1], md[1], dry * .35), lerp(gr[2], md[2], dry * .35)]; col.push(lerp(base[0], sd[0], sand) * s2, lerp(base[1], sd[1], sand) * s2, lerp(base[2], sd[2], sand) * s2); }
+      for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) { const a = j * (NX + 1) + i, b = a + NX + 1; idx.push(a, b, a + 1, a + 1, b, b + 1); }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
+      const bm = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, map: gt, roughness: .96 })); bm.receiveShadow = true; bank.add(bm); }
+    // grass + reeds: tapered blades with base→tip colour gradient, bending in the wind
+    { const mk = (seg, w0) => { const g = new THREE.BufferGeometry(), bp = [], bc = [], bi = []; for (let i = 0; i <= seg; i++) { const t = i / seg, w = w0 * (1 - Math.pow(t, 1.6) * .96); bp.push(-w, t, 0, w, t, 0); const k = .45 + .85 * t; bc.push(k * .8, k, k * .55, k * .8, k, k * .55); } for (let i = 0; i < seg; i++) { const a = i * 2; bi.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+        g.setAttribute('position', new THREE.Float32BufferAttribute(bp, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(bc, 3)); g.setIndex(bi); g.computeVertexNormals(); return g; };
+      const m = new THREE.MeshStandardMaterial({ color: new THREE.Color(.24, .38, .13).convertSRGBToLinear(), vertexColors: true, side: THREE.DoubleSide, roughness: .8 });
+      m.onBeforeCompile = sh => { sh.uniforms.uT = GU.uT; sh.uniforms.uWind = GU.uWind; sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uT,uWind;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nfloat sw = position.y; vec4 ip = instanceMatrix * vec4(0.,0.,0.,1.); float gu = sin(uT*.8+ip.x*.12+ip.z*.1)*.5+.5; transformed.x += (sin(uT*(1.6+uWind*2.2)+ip.x*.7+ip.z*.5)*(.10+uWind*.4) + gu*uWind*.5) * sw*sw; transformed.z += cos(uT*1.3+ip.x*.4)*sw*sw*(.06+uWind*.25);'); };
+      m.customProgramCacheKey = () => 'grass2';
+      const place = (geo, N, fn) => { const im = new THREE.InstancedMesh(geo, m, N), m4 = new THREE.Matrix4(), c = new THREE.Color(), q = new THREE.Quaternion(), e = new THREE.Euler(), RR = PG.rng(17 + N); im.frustumCulled = false;
+        for (let i = 0; i < N; i++) { const p = fn(RR); const y = bankH(p.x, p.z); q.setFromEuler(e.set((RR() - .5) * .3, RR() * 6.28, (RR() - .5) * .3)); m4.compose(new V3(p.x, y - .04, p.z), q, new V3(p.w, p.h, p.w)); im.setMatrixAt(i, m4); c.setRGB(.75 + RR() * .5, .8 + RR() * .35, .55 + RR() * .35); im.setColorAt(i, c); } bank.add(im); };
+      place(mk(5, .022), 14000, r => { const z = 3.5 + r() * 24, x = (r() - .5) * 60; return (Math.abs(x) < 1.6 && z > 6 && z < 10.5) ? { x: 20, z: 40, w: 0, h: 0 } : { x, z, w: .5 + r() * .4, h: .09 + r() * .2 + .22 * PG.sm(-.5, .5, bankH(x, z) + .6) * r() }; });
+      place(mk(6, .03), 500, r => { const x = (r() - .5) * 64, z = 1.2 + r() * 3.2; return (Math.abs(x) < 5 && z < 4.5) ? { x: 30, z: 30, w: 0, h: 0 } : { x, z, w: 1, h: .8 + r() * 1.0 }; });
+      place(mk(4, .016), 1800, r => { const x = (r() - .5) * 60, z = 8 + r() * 20; return { x, z, w: 1, h: .3 + r() * .4 }; }); }
+    // stones, near broadleaf trees
+    { const RR = PG.rng(23), st = new THREE.MeshStandardMaterial({ color: new THREE.Color(.5, .49, .46).convertSRGBToLinear(), roughness: .9 });
+      for (let i = 0; i < 24; i++) { const x = (RR() - .5) * 44, z = .8 + RR() * 5.5, s = .1 + RR() * .35, g = new THREE.IcosahedronGeometry(1, 2), p = g.attributes.position; for (let k = 0; k < p.count; k++) { const d = 1 + (PG.noise3(p.getX(k) * 2 + i, p.getY(k) * 2, p.getZ(k) * 2) - .5) * .6; p.setXYZ(k, p.getX(k) * d, p.getY(k) * d, p.getZ(k) * d); } g.computeVertexNormals();
+        const m = new THREE.Mesh(g, st); m.scale.set(s * 1.4, s * .6, s); m.position.set(x, bankH(x, z) + s * .1, z); m.rotation.y = RR() * 6; m.castShadow = m.receiveShadow = true; bank.add(m); }
+      const vars = Trees.variants('broadleaf', 3, 7, { cards: 600, h: 11 }), places = [[-24, 17, 1.1], [27, 20, 1.2], [-15, 34, 1.3], [12, 40, 1.15], [38, 9, 1], [-38, 11, 1.05], [-46, -4, 1.2], [46, -6, 1.2]].map(([x, z, s], i) => ({ x, z, y: bankH(x, z) - .25, s, ry: i }));
+      forests.push(Trees.forest(bank, vars, places, true)); }
+    bank.visible = false;
+
+    // ---- jumping fish for the menu backdrop ----
+    const jumps = []; const splash = PG.particles({ n: 400, origin: new V3(), dir: new V3(0, 1, 0), spread: .9, speed: 4, life: 1.1, gravity: 9, size: .09, drag: .5, color0: new THREE.Color(1, 1, 1), color1: new THREE.Color(.7, .9, 1), additive: false, box: new V3(.4, .1, .4) }); scene.add(splash.points);
+    function jump(t, spec) { const id = spec || ['carp', 'bass', 'koi', 'silver', 'crucian'][Math.floor(Math.random() * 5)], inst = Fish3D.create(id), x = (Math.random() - .5) * 22 + 4, z = -16 - Math.random() * 14, len = 1.0 + Math.random() * .6; inst.group.scale.setScalar(len); scene.add(inst.group); jumps.push({ inst, t0: t, x, z, dir: Math.random() < .5 ? 1 : -1, len }); near.spawn(x, z, t, 1); }
+    function updJumps(t) { for (let i = jumps.length - 1; i >= 0; i--) { const j = jumps[i], a = t - j.t0, D = 1.5; if (a > D) { scene.remove(j.inst.group); jumps.splice(i, 1); near.spawn(j.x + j.dir * 3.2, j.z, t, 1.4); splash.burst(t, j.x + j.dir * 3.2, .1, j.z); Sfx.play('splash', { gain: .3, send: .5 }); continue; }
+        const u = a / D, x = j.x + j.dir * 3.2 * u, y = 4 * 1.7 * u * (1 - u) - .15; j.inst.group.position.set(x, y, j.z); const vy = 4 * 1.7 * (1 - 2 * u), ang = Math.atan2(vy, 3.2 / D * 1.0); j.inst.group.rotation.set(0, j.dir > 0 ? 0 : Math.PI, j.dir > 0 ? ang * .8 : -ang * .8); Fish3D.update(j.inst, t * 1.0, .3); } }
+
+    const W = { storm: 0, wind: .1, rain: 0 };
+    const rain = PG.rain(5000); scene.add(rain.mesh);
+    const horA = [.50, .74, .96], horB = [.22, .25, .29];
+    const api = { scene, camera, sky, near, far, bank, W, rain, sun, hemi, jump, jumps, U: GU, bankH, t: 0, splash,
+      // weather: storm 0..1 (overcast), wind 0..1 (wave height + sway), rain 0..1
+      setWeather(storm, wind, rainK) { W.storm = storm; W.wind = wind; W.rain = rainK; sky.U.uStorm.value = storm; near.U.uStorm.value = storm; near.U.uAmp.value = .3 + 2.3 * wind; near.U.uRain.value = rainK; GU.uWind.value = wind;
+        const f = horA.map((a, i) => lerp(a, horB[i], storm)); scene.fog.color.setRGB(f[0] * .9, f[1] * .9, f[2] * .9); sun.intensity = 3.6 * (1 - .82 * storm); hemi.intensity = 1.0 * (1 - .25 * storm); scene.environmentIntensity = .7 * (1 - .5 * storm); },
+      update(t, dt) { api.t = t; sky.U.uTime.value = t; near.update(t); GU.uT.value = t; Trees.setWind(t, W.wind); updJumps(t); splash.update(t, renderer.domElement.height); },
+      resize(w, h) { camera.aspect = w / h; camera.updateProjectionMatrix(); } };
+    api.setWeather(0, .1, 0);
+    return api;
+  }
+  return { create };
+})();

@@ -141,7 +141,7 @@ const VoyageModels = (() => {
           const across = side * beam;
           const section = [[0, -.44, front], [across * .74, -.14, front], [across, .56, front], [across, .68, front], [across, sheer, front], [across * .94, sheer, front], [across * .92, .54, front], [0, .54, front]];
           if (prev) {
-            const bands = [0x203b49, 0x155160, 0xc74536, 0xdfded1, 0xc0976c, 0xe4e4d6, 0x694737];
+            const bands = [0x1c2830, 0x243842, 0x6e3a2c, 0xc8c3b4, 0x9c744e, 0xd2cdc0, 0x5c3e2d];
             for (let index = 0; index < bands.length; index++) quad(prev[index], section[index], section[index + 1], prev[index + 1], bands[index]);
             wood.tube(0xa77750, prev[4], section[4], .058);
             rail.tube(0x263641, [prev[4][0], prev[4][1] - .17, prev[4][2]], [across, sheer - .17, front], .048);
@@ -199,7 +199,7 @@ const VoyageModels = (() => {
         for (let switchId = 0; switchId < 3; switchId++) {
           const across = side * .537 + (switchId - 1) * .069;
           trim.block(0x46545a, across, 1.625, .05, .043, .074, .035, -.22);
-          rail.block(switchId ? 0x77e0c6 : 0xec6751, across, 1.682, .033, .029, .011, .018);
+          rail.block(switchId ? 0xb8964e : 0x9c4836, across, 1.682, .033, .029, .011, .018);
         }
       }
       rail.tube(0x4e6971, [0, 1.63, -.08], [0, 1.612, .344], .068, .042, 20);
@@ -230,7 +230,7 @@ const VoyageModels = (() => {
       return { group, wheel, lever, speed, strength, compass: binnacle(group), reflect };
     }
     const kit = { batch, primitive, material, finish, timber, steel };
-    const coast = VoyageCoast.create(kit), harbor = VoyageHarbor.create(kit);
+    const coast = VoyageCoast.create(kit), harbor = VoyageHarbor.create(kit), actors = VoyageActors.create(kit);
     const boards = Gfx.tex(512, 128, (ctx, width, height) => {
       const random = rng(2331), pixels = ctx.createImageData(width, height);
       for (let row = 0; row < height; row++) for (let column = 0; column < width; column++) {
@@ -294,8 +294,8 @@ const VoyageModels = (() => {
         }
         frame.tube(0x463322, [side * .932, .55, .47], [side * .932, .69, .47], .039);
         const paddle = batch();
-        paddle.tube(0x624533, [-side * .94, 0, 0], [side * 1.74, 0, 0], .032, .049, 8);
-        paddle.tube(0x937458, [-side * 1.02, 0, 0], [-side * .72, 0, 0], .043, .035, 8);
+        paddle.tube(0x624533, [-side * .54, 0, 0], [side * 1.74, 0, 0], .032, .049, 8);
+        paddle.tube(0x937458, [-side * .62, 0, 0], [-side * .38, 0, 0], .041, .034, 8);
         paddle.oval(0x523928, side * 1.94, 0, 0, .51, .16, .034);
         paddle.tube(0x8b7353, [-side * .084, 0, 0], [side * .09, 0, 0], .054);
         const oar = paddle.mesh(group, timber); oar.position.set(side * .932, .626, .47); oar.rotation.order = 'YXZ';
@@ -303,10 +303,10 @@ const VoyageModels = (() => {
       }
       for (let slab = -2; slab <= 2; slab++) frame.block(slab % 2 ? 0x6d503b : 0x7c604a, slab * .191, .05, 0, .182, .064, 3.29 - Math.abs(slab) * .36);
       for (const bench of [-1.33, .75, 1.56]) {
-        const span = 1.68 * (1 - (bench / 2.54) ** 2) ** .68;
-        frame.block(0x47352a, 0, .31, bench, span, .09, .295);
-        frame.block(0x94745b, 0, .39, bench, span + .017, .086, .343);
-        if (!paint) for (const side of [-1, 1]) hardware.oval(0x49443a, side * (span / 2 - .1), .435, bench, .021, .009, .021);
+        const span = Math.max(.36, 2 * Math.abs(point(1, bench / 2.38, .71, -.058)[0]));
+        frame.block(0x47352a, 0, .31, bench, span, .086, .285);
+        frame.block(0x94745b, 0, .386, bench, span - .02, .078, .325);
+        if (!paint) for (const side of [-1, 1]) hardware.oval(0x49443a, side * (span / 2 - .09), .43, bench, .021, .009, .021);
       }
       if (paint) { hull.mesh(group, planking); frame.mesh(group, timber); return { group }; }
       for (let coil = 0; coil < 4; coil++) frame.ring(0xb19872, .13, .11 + coil * .042, -.89, .21 + random() * .047, .028, Math.PI / 2);
@@ -326,8 +326,8 @@ const VoyageModels = (() => {
         const stroke = clamp(Math.abs(speed) * .42), direction = Math.sign(speed);
         for (const { oar, side } of oars) {
           oar.visible = !beached || side > 0;
-          oar.rotation.y = side * (beached ? -1.13 : -.24 + Math.sin(phase) * .59 * stroke * direction);
-          oar.rotation.z = -side * (beached ? .245 : .22 + stroke * (.09 + .143 * Math.cos(phase)));
+          oar.rotation.y = side * (beached ? -1.34 : -.24 + Math.sin(phase) * .59 * stroke * direction);
+          oar.rotation.z = -side * (beached ? .14 : .22 + stroke * (.09 + .143 * Math.cos(phase)));
         }
       }
       row(0, 0, true);
@@ -369,7 +369,7 @@ const VoyageModels = (() => {
       harbor.town(land, group, lights, false);
       return { group, lights };
     }
-    function waterfront(land, village) {
+    function waterfront(land, village, floorFn) {
       const { paint, biome } = land, level = 1.28, { lights, group } = village;
       const cold = biome === 'snow', west = biome === 'dune', kiln = biome === 'basalt';
       const market = new THREE.Group(); group.add(market);
@@ -425,18 +425,6 @@ const VoyageModels = (() => {
           fittings.oval(0x213037, across - .022, 2.582, -19.94, .017, .011, .021);
         }
       }
-      function localPerson(across, south, apron) {
-        for (const side of [-1, 1]) {
-          stalls.tube(0x303e49, [across + side * .13, level, south], [across + side * .1, level + .86, south], .092, .119);
-          stalls.tube(apron, [across + side * .19, level + 1.34, south], [across + side * .26, level + 1, south + .19], .097, .08);
-          stalls.tube(0xc99169, [across + side * .26, level + 1, south + .19], [across + side * .08, level + 1.02, south + .44], .07, .052);
-        }
-        stalls.tube(apron, [across, level + .69, south], [across, level + 1.4, south], .239, .213);
-        stalls.oval(0xc99169, across, level + 1.59, south, .154, .198, .15);
-        stalls.tube(0xbe9055, [across, level + 1.72, south], [across, level + 1.87, south], .36, .083, 14);
-        for (const side of [-1, 1]) stalls.oval(0x43352b, across + side * .059, level + 1.61, south + .134, .014, .014, .01);
-      }
-      localPerson(-.52, -21.33, paint); localPerson(2.1, -21.4, 0xe1d4b6);
       for (const [across, along] of land.crates) {
         if (kiln || west) {
           stalls.tube(kiln ? 0x985643 : 0xd7dfcd, [across, 1.27, along], [across, 2.1, along], .34, .46, 12);
@@ -455,10 +443,20 @@ const VoyageModels = (() => {
       }
       planks.mesh(market, timber); stalls.mesh(market); fittings.mesh(market, steel); cloth.mesh(market);
       lanterns.mesh(market, lights, false);
+      const life = actors.populateHarborLife(land, market, floorFn);
       const skiffs = [skiff(market, land, 1), skiff(market, land, -1)];
-      return { market, skiffs };
+      return { market, skiffs, actors: life.actors };
     }
-    return { boat, batch, rowboat, village, waterfront, ...coast };
+    return {
+      boat, batch, rowboat,
+      caravel: () => actors.buildSailingVessel('caravel'),
+      galleon: () => actors.buildSailingVessel('galleon'),
+      oceanWorld: scene => actors.buildOceanWorld(scene, coast.stone),
+      updateActors: actors.updateActors,
+      village, waterfront,
+      ...coast,
+      woodland: (land, floor) => coast.woodland(land, floor, actors)
+    };
   }
   return { create };
 })();

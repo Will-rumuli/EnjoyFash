@@ -323,16 +323,19 @@ const VoyageCoast = (() => {
           for (const part of [camp, shelter]) part.frame(across, level, localZ);
           for (let index = 0; index < 11; index++) {
             const angle = index * TAU / 11;
-            camp.rock(0x686157, .6 * Math.sin(angle), .04, .6 * Math.cos(angle), .22, .167, .198, angle);
-            if (index % 2) camp.tube(0x392a1d, [.48 * Math.sin(angle), .07, .48 * Math.cos(angle)], [0, .45, 0], .075, .062, 6);
+            camp.rock(0x686157, .56 * Math.sin(angle), .08, .56 * Math.cos(angle), .2, .15, .18, angle);
+            if (index % 2) camp.tube(0x3f2e20, [.44 * Math.sin(angle), .09, .44 * Math.cos(angle)], [0, .42, 0], .068, .052, 6);
           }
           for (const side of [-1, 1]) {
-            shelter.tube(0x885835, [2 * side, -.56,-1.7], [1.9 * side, 2.84,-1.7], .105, .08);
-            shelter.tube(0x855d37, [1.9 * side, 2.6,-1.7], [2 * side, -.7,-4.3], .085);
+            shelter.tube(0x885835, [1.85 * side, -.08, -1.7], [1.78 * side, 2.38, -1.7], .098, .076);
+            shelter.tube(0x855d37, [1.78 * side, 2.22, -1.7], [1.88 * side, -.06, -4.05], .082);
+            shelter.ring(0xbba072, 1.78 * side, 2.22, -1.7, .105, .022, Math.PI / 2);
           }
-          shelter.tube(0x583c28, [-2.2,2.53,-1.7], [2.2,2.53,-1.7], .071);
-          for (let index = -5; index <= 5; index++) shelter.block(index % 2 ? 0x77805a : 0x878454, index * .393, 1.24, -2.87, .408, .113, 3.63, -.82);
-          shelter.block(0xa78a5d, -.18, .28, -2, 2.85, .16, 1.07);
+          shelter.tube(0x583c28, [-2.05, 2.26, -1.7], [2.05, 2.26, -1.7], .07);
+          for (let index = -5; index <= 5; index++) shelter.block(index % 2 ? 0x77805a : 0x878454, index * .37, 1.18, -2.86, .39, .095, 2.95, -.74);
+          // 架空防潮竹木床铺，不再埋入坡地
+          for (const sx of [-1.2, 1.2]) for (const sz of [-1.85, -2.75]) shelter.tube(0x6a492e, [sx, -.04, sz], [sx, .34, sz], .055, .05, 6);
+          shelter.block(0xa78a5d, 0, .36, -2.3, 2.68, .11, 1.04);
           camp.mesh(root); return { find, mesh: shelter.mesh(root, timber) };
         }
         const mesh = goods.mesh(root, id === 'driftwood' || id === 'relic' ? timber : kit.finish);
@@ -343,10 +346,10 @@ const VoyageCoast = (() => {
         for (const { find, mesh } of finds) mesh.visible = find.id === 'camp' ? profile.camp : world.available(profile, find);
       };
     }
-    function woodland(land, floor) {
+    function woodland(land, floor, actors) {
       const root = new THREE.Group(); root.name = land.id + '.shoreline';
       const trees = flora.forest(land, floor, root);
-      let undergrowth, items;
+      let undergrowth, items, landmark;
       root.userData.update = (mode, spot, approach) => {
         trees(spot);
         if (approach > 68) { if (undergrowth) undergrowth.visible = false; return; }
@@ -355,10 +358,12 @@ const VoyageCoast = (() => {
           shoreRocks(land, floor, undergrowth); tideline(land, floor, undergrowth);
           flora.understory(land, floor, undergrowth);
           if (land === world.haven) items = salvage(undergrowth, floor);
+          if (land.wildSite && actors) landmark = actors.buildWildLandmark(land, floor, undergrowth);
           Game.prepScene(undergrowth);
         }
         undergrowth.visible = true;
         if (items) items(mode.profile);
+        if (landmark && landmark.beacon) landmark.beacon.visible = !!mode.profile.repairedLight;
       };
       return root;
     }
@@ -372,7 +377,7 @@ const VoyageCoast = (() => {
       });
     }
     function setSea(tide, rain, beached) { climate.value.set(tide, rain, beached ? 1 : 0); }
-    return { terrain, setSea, woodland, release };
+    return { terrain, setSea, woodland, release, stone };
   }
   return { create };
 })();

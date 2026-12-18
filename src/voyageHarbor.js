@@ -201,8 +201,8 @@ const VoyageHarbor = (() => {
             panel(fabrics, color, center, floor + 2.31, front + 1.534, extent / 4 - .016, .284, .58);
           }
         }
-        if (business === 'inn' || business === 'yard' || business === 'store' && index === 2) {
-          const title = business === 'inn' ? '海风酒馆' : business === 'yard' ? '造船工坊' : style.shop;
+        if (business === 'inn' || business === 'yard' || business === 'guild' || business === 'store' && index === 3) {
+          const title = business === 'inn' ? '海风酒馆' : business === 'yard' ? '造船工坊' : business === 'guild' ? '航海行会' : style.shop;
           const height = floor + (balcony ? 3.551 : 2.928), offset = front + (balcony ? 1.2 : .94);
           wood.block(0x674734, 0, height, offset, 2.74, .782, .129);
           plaque(group, title, across + Math.sin(yaw) * (offset + .074), level + height, south + Math.cos(yaw) * (offset + .074), yaw, 2.56, .64);
@@ -234,6 +234,12 @@ const VoyageHarbor = (() => {
         if (last[0]) wood.tube(0x794224, last[0], keel, .114, .114, 5);
         last[0] = keel;
       }
+      // 造船工坊木吊机与滑轮缆绳、铁砧工作台（对标写实船厂实景）
+      wood.tube(0x5c3f29, [1.55, 0, -1.1], [1.45, 3.85, -1.0], .12, .095, 8);
+      wood.tube(0x66472f, [1.45, 3.65, -1.0], [-.35, 3.65, .2], .09, .075, 8);
+      wood.tube(0x5a3e28, [1.45, 2.65, -1.0], [.55, 3.65, -.4], .065, .065, 6);
+      iron.oval(0x3a3e40, -.15, 3.25, .08, .12, .18, .09);
+      wood.tube(0xbba070, [-.15, 3.62, .08], [-.15, 1.55, .08], .02, .02, 5);
       wood.frame();
       for (const [across, along] of [[-4.3,-19.88], [4.3,-19.5], [-5.58,-12.34], [17.9,-8.18]]) {
         wood.tube(0x885a38, [across,1.255,along], [across,1.685,along], .287, .352, 10);

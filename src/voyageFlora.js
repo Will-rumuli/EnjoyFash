@@ -60,7 +60,10 @@ const VoyageFlora = (() => {
   }
   function create({ batch, primitive }) {
     const atlas = new THREE.MeshLambertMaterial({ map: forestAtlas(), vertexColors: true, alphaTest: .36, side: THREE.DoubleSide });
-    const leaf = new THREE.MeshStandardMaterial({ map: Trees.material('frond').map, vertexColors: true, side: THREE.DoubleSide, alphaTest: .33, roughness: .69 });
+    const leaf = new THREE.MeshStandardMaterial({
+      map: Trees.material('frond').map, vertexColors: true, side: THREE.DoubleSide, alphaTest: .33,
+      roughness: .62, emissive: 0x1a2b14, emissiveIntensity: .24
+    });
     const types = new Map(), renderer = Gfx._r;
     const instances = renderer && (renderer.capabilities.isWebGL2 || renderer.extensions.has('ANGLE_instanced_arrays'));
     function tile(column) {
@@ -181,42 +184,55 @@ const VoyageFlora = (() => {
     function understory(land, floor, root) {
       const random = rng(land.seed * 731), plants = batch(), grass = batch(), vines = batch();
       const palm = land.biome === 'palm', haven = land === VoyageWorld.haven;
-      const palette = palm ? [0x91ad69, 0x668c5d, 0x90aa6d, 0x527b56] : [0x9fa889, 0x819372, 0xb4ab74];
+      const palette = palm ? [0xa8c47c, 0x82ab72, 0xb2ca84, 0x6f9e6c] : [0xb0ba98, 0x94a884, 0xc4bc86];
       function fern(across, localZ, size) {
-        const level = floor(across, localZ) - .1;
-        for (let index = 0; index < 8; index++) {
+        const level = floor(across, localZ) - .06;
+        const blades = Gfx.f(5, 7, 8);
+        for (let index = 0; index < blades; index++) {
           const reach = size * (.65 + .57 * random());
-          plants.stamp(frond, palette[index % palette.length], across, level, localZ, reach, reach, reach, random() * .36 - .21, index * 2.4 + size, 0);
+          plants.stamp(frond, palette[index % palette.length], across, level, localZ, reach, reach, reach, random() * .32 - .18, index * TAU / blades + size, 0);
         }
       }
       let ferns = 0;
+      const fernLimit = haven ? Gfx.f(38, 62, 75) : Gfx.f(22, 36, 45);
       for (const tree of land.trees) {
         const { x: across, z: localZ, size, kind, yaw } = tree;
         if (land.port && Math.abs(across) < 44 && localZ > land.rz - 42) continue;
-        if (palm && ferns < (haven ? 75 : 45) && (random() < .32 || haven && localZ > 24)) {
+        if (palm && ferns < fernLimit && (random() < .32 || haven && localZ > 24)) {
           fern(across + random() - .5, localZ + random() - .5, .83 + random() * 1.05); ferns++;
         }
-        if (haven && kind === 'palm' && localZ > 25 && Math.abs(across) < 21) {
+        if (haven && kind === 'palm' && Gfx.at(1) && localZ > 25 && Math.abs(across) < 21) {
           const level = floor(across, localZ);
+          const lean = (tree.index || 0) % 2 ? .48 : .27;
           vines.frame(across, level, localZ, yaw);
-          for (let strand = 0; strand < 4; strand++) {
-            const start = size * (.46 + random() * .23), reach = size * (.16 + random() * .092), drop = start * (.44 + random() * .48);
-            let tip = [0, start, reach];
-            for (let index = 1; index <= 7; index++) {
-              const distance = index / 7;
-              const end = [Math.sin(index * 1.48 + strand) * .13, start - drop * distance, reach + Math.cos(index * 1.37) * .095 + strand * .087];
-              vines.tube(0x443c28, tip, end, .022, .016, 4); tip = end;
+          for (let strand = 0; strand < 3; strand++) {
+            const tH = .42 + strand * .11 + random() * .08;
+            const start = size * tH;
+            // 锚定在棕榈弯曲树干真实表面，消除藤蔓悬空
+            const trunkZ = lean * size * tH * (1.52 - .52 * tH);
+            const trunkX = .18 * Math.sin(tH * 4.8 + 144) * tH * (size / 7);
+            const drop = Math.min(start - .35, start * (.38 + random() * .34));
+            let tip = [trunkX + (strand - 1) * .045, start, trunkZ + .04];
+            for (let index = 1; index <= 6; index++) {
+              const frac = index / 6;
+              const end = [
+                tip[0] + Math.sin(index * 1.4 + strand) * .025,
+                start - drop * frac,
+                trunkZ + .05 + frac * .08 + Math.cos(index * 1.2) * .02
+              ];
+              vines.tube(0x4d462e, tip, end, .02, .012, 4); tip = end;
             }
           }
         }
       }
       if (haven) {
-        for (let index = 0; index < 50; index++) {
+        const extraFerns = Gfx.f(24, 38, 50);
+        for (let index = 0; index < extraFerns; index++) {
           const across = (random() - .5) * 47, localZ = 22 + random() * 7;
-          if (Math.abs(across - 11) < 2 || Math.abs(across + 7) < 2.5 || Math.abs(across) < 1.8) continue;
-          fern(across, localZ, .7 + random() * 1.48);
+          if (Math.abs(across - 12) < 3.2 || Math.abs(across + 7) < 4.2 && Math.abs(localZ - 23) < 4.2 || Math.abs(across) < 1.8) continue;
+          fern(across, localZ, .7 + random() * 1.38);
         }
-        vines.mesh(root);
+        if (Gfx.at(1)) vines.mesh(root);
       }
       const count = Gfx.f(580, 1280, 1980);
       for (let index = 0; index < count; index++) {

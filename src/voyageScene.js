@@ -54,11 +54,14 @@ const VoyageScene = (() => {
   }
   function create() {
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(62, 16 / 9, .055, 1550);
-    const models = VoyageModels.create(), boat = models.boat(), skiff = models.rowboat(), sky = PG.sky(), water = ocean();
-    const vessel = new THREE.Group(); vessel.add(boat.group, skiff.group);
+    const models = VoyageModels.create(), boat = models.boat(), skiff = models.rowboat(), caravel = models.caravel(), galleon = models.galleon();
+    const sky = PG.sky(), water = ocean();
+    const vessel = new THREE.Group(); vessel.add(boat.group, skiff.group, caravel.group, galleon.group);
     const sun = new THREE.DirectionalLight(0xfff0cc, 2.8), hemi = new THREE.HemisphereLight(0xb7cdd8, 0x58696f, 1);
     scene.fog = new THREE.FogExp2(0x94bece, .00165);
     scene.add(camera, sky.mesh, water.mesh, sun, sun.target, hemi, vessel);
+    const oceanProps = models.oceanWorld(scene);
+    Game.prepScene(vessel); Game.prepScene(oceanProps.root);
     const shadow = sun.shadow, lens = shadow.camera, side = Gfx.f(512, 768, 1024);
     shadow.mapSize.set(side, side); shadow.bias = -.00036; shadow.normalBias = .027;
     Object.assign(lens, { left: -31, right: 31, top: 31, bottom: -31, near: 1, far: 224 }); lens.updateProjectionMatrix();
@@ -88,6 +91,10 @@ const VoyageScene = (() => {
       if (lamp) { beam.position.set(land.light.x, 19.2, land.light.z); scene.add(beam); }
       return { land, group, far, lamp, beam, village: null, close: null, wood: null };
     });
+    const capeSite = world.byId.cape.wildSite.point;
+    const capeLamp = halo(0x9ff2e6, 13), capeBeam = new THREE.Mesh(beamGeometry, beamMaterial);
+    capeBeam.position.set(capeSite.x, 18.1, capeSite.z - 3.1); capeLamp.visible = capeBeam.visible = false;
+    scene.add(capeBeam);
     let time = 0, amplitude = .52, tide = 0, cloud = 0, fog = 0, rainLevel = 0;
     const height = (east, south) => tide + PG.waveH(east, south, time, amplitude) + water.U.uSwell.value * PG.swellH(east, south, time);
     const ripple = (point, amount) => water.spawn(point.x, point.z, time, amount);
@@ -114,13 +121,19 @@ const VoyageScene = (() => {
       sunDir.set(Math.cos(sunPath) * .91, .048 + Math.sin(sunPath) ** 1.4 * .82, .92).normalize().lerp(moon, night).normalize();
       const clear = (1 - cloud) * (1 - fog) * sm(.035, .195, Math.min(noon, 1 - noon));
       env.zen.lerp(clearZenith, clear).lerp(navy, night); env.hor.lerp(clearHorizon, clear * .89).lerp(horizon, night);
-      env.zen.lerp(hazyBlue, .71 * atoll * daylight); env.hor.lerp(whiteMist, .85 * atoll * daylight);
+      env.zen.lerp(hazyBlue, .38 * atoll * daylight); env.hor.lerp(whiteMist, .42 * atoll * daylight);
       env.sunC.lerp(silver, night).multiplyScalar(1 - night * .45);
       sun.position.copy(sunDir).multiplyScalar(100).add(sun.target.position);
       sun.color.copy(env.sunC); sun.intensity = lerp(sun.intensity, .46 * (1 - cloud * .65), night) + mode.flash * 2.5;
       sun.castShadow = Gfx.at(1);
       hemi.color.lerp(silver, night); hemi.intensity = lerp(hemi.intensity * 1.42, .54, night) + mode.flash;
-      scene.fog.color.copy(env.hor).multiplyScalar(.93); scene.fog.density += .0006 * night + atoll * .012;
+      if (mode.diving) {
+        scene.fog.color.setRGB(.035, .175, .235);
+        scene.fog.density = .038;
+      } else {
+        scene.fog.color.copy(env.hor).multiplyScalar(.93);
+        scene.fog.density += .0006 * night + atoll * .0055;
+      }
       models.setSea(tide, rainLevel, mode.profile.beached);
       const light = lerp(env.st.light, .19, night) + mode.flash * .53;
       boat.reflect(light, Gfx.at(1) && Game.sea ? Game.sea.scene.environment : null);
@@ -133,11 +146,11 @@ const VoyageScene = (() => {
       Trees.setWind(time, .28 + weather.wind * .067);
       const waterU = water.U;
       const ship = mode.profile.ship;
-      waterU.uStrand.value.set(atoll, !mode.land && mode.rowing ? 1 : 0);
+      waterU.uStrand.value.set(atoll * .58, !mode.land && mode.rowing ? 1 : 0);
       waterU.uSkiff.value.set(mode.rowing ? ship.x : 5000, ship.z, Math.cos(ship.yaw), Math.sin(ship.yaw));
       waterU.uLight.value = light; waterU.uRain.value = rainLevel; waterU.uAmp.value = amplitude;
       waterU.uSwell.value = lerp(waterU.uSwell.value, weather.swell * (1 - .42 * atoll), fade);
-      oceanColor.set(mode.area.color).multiplyScalar(1.13).lerp(silverWater, .84 * atoll); depths.copy(oceanColor).multiplyScalar(.32);
+      oceanColor.set(mode.area.color).multiplyScalar(1.13).lerp(silverWater, .42 * atoll); depths.copy(oceanColor).multiplyScalar(.32);
       waterU.uShallow.value.lerp(oceanColor, fade); waterU.uDeep.value.lerp(depths, fade);
       waterU.uFlow.value.set(mode.area.flow[0] * .4, mode.area.flow[1] * .4);
       waterU.uFogD.value = .002 + fog * .014 + cloud * .0016 + night * .001 + atoll * .003;
@@ -155,7 +168,7 @@ const VoyageScene = (() => {
         const distance = world.distance(land, mode.pos);
         const portDist = land.port ? world.distance(mode.pos, land.dock) : Infinity;
         if (entry.village && entry.village.market && portDist > detail + 54) {
-          models.release(entry.village.market); entry.village.market = entry.village.skiffs = null;
+          models.release(entry.village.market); entry.village.market = entry.village.skiffs = entry.village.actors = null;
         }
         const spot = world.local(land, mode.pos), approach = -world.depth(land, spot.x, spot.z);
         if (entry.close && approach > cutoff + 68) {
@@ -181,13 +194,17 @@ const VoyageScene = (() => {
           const village = entry.village;
           village.group.visible = portDist < 510;
           if (!village.market && portDist < detail) {
-            Object.assign(village, models.waterfront(land, village)); Game.prepScene(village.market);
+            Object.assign(village, models.waterfront(land, village, entry.close ? entry.close.userData.floor : null));
+            Game.prepScene(village.market);
           }
           if (village.market) village.market.visible = portDist < detail;
           village.lights.emissiveIntensity = .001 + (1 - sm(.18, .52, light)) * .97;
-          if (village.market && village.market.visible) for (const { mesh, mooring, side } of village.skiffs) {
-            mesh.position.y = height(mooring.x, mooring.z);
-            mesh.rotation.set(.027 * Math.cos(1.34 * time + side), side * .055, .052 * Math.sin(1.77 * time + side));
+          if (village.market && village.market.visible) {
+            models.updateActors(village.actors, land, mode.pos, time);
+            for (const { mesh, mooring, side } of village.skiffs) {
+              mesh.position.y = height(mooring.x, mooring.z);
+              mesh.rotation.set(.027 * Math.cos(1.34 * time + side), side * .055, .052 * Math.sin(1.77 * time + side));
+            }
           }
         }
         const sweep = time * 1.62 + land.seed, facing = world.bearing(land.light, mode.pos);
@@ -200,36 +217,115 @@ const VoyageScene = (() => {
       }
       return floor;
     }
+    function updateOceanEntities(mode, light) {
+      const eye = mode.pos;
+      // 海中巨型石拱门与亚特兰蒂斯海面断柱按视距裁剪
+      oceanProps.archMesh.visible = world.distance(eye, world.seaArch) < 620;
+      oceanProps.atlantisGroup.visible = world.distance(eye, world.abyss) < 420;
+      for (const w of oceanProps.wrecks) {
+        const d = world.distance(eye, w.site);
+        w.mesh.visible = d < 320;
+        if (w.mesh.visible) {
+          w.mesh.position.y = height(w.site.x, w.site.z) - .35;
+          w.mesh.rotation.z = .04 * Math.sin(time * 1.1 + w.site.x);
+        }
+      }
+      for (const fl of oceanProps.flotsams) {
+        const cooling = mode.profile.salvaged && mode.profile.salvaged[fl.spot.index] > mode.profile.clock;
+        const d = world.distance(eye, fl.spot);
+        fl.mesh.visible = !cooling && d < 240;
+        if (fl.mesh.visible) {
+          fl.mesh.position.y = height(fl.spot.x, fl.spot.z) - .08;
+          fl.mesh.rotation.set(.12 * Math.sin(time * 1.8 + fl.spot.index), fl.spot.index * 1.3, .14 * Math.cos(time * 1.5 + fl.spot.index));
+        }
+      }
+      const traffic = mode.traffic || world.seaTraffic(mode.profile);
+      oceanProps.dynActors.forEach((entry, idx) => {
+        const state = traffic[idx];
+        const d = state && state.active ? world.distance(eye, state) : Infinity;
+        entry.model.group.visible = !!state && state.active && d < 460;
+        if (!entry.model.group.visible) return;
+        const wy = height(state.x, state.z);
+        if (entry.model.beast) {
+          const breach = Math.sin(time * 1.15 + idx) * .55;
+          entry.model.group.position.set(state.x, wy + breach, state.z);
+          entry.model.group.rotation.set(-.12 * Math.cos(time * 1.15 + idx), -state.yaw, .06 * Math.sin(time * .9));
+        } else {
+          const sin = Math.sin(state.yaw), cos = Math.cos(state.yaw);
+          const fore = height(state.x + sin * 4.2, state.z - cos * 4.2);
+          const aft = height(state.x - sin * 4.2, state.z + cos * 4.2);
+          entry.model.group.position.set(state.x, .5 * (fore + aft), state.z);
+          entry.model.group.rotation.set((fore - aft) * .11, -state.yaw, .06 * Math.sin(time * 1.4 + idx), 'YXZ');
+          if (entry.model.trimSails) entry.model.trimSails(state.distress ? 0 : 8, !state.distress, time);
+        }
+      });
+
+      // 断角屿修复后的古灯塔夜航光束
+      const capeDist = world.distance(eye, capeSite);
+      const capeOn = !!mode.profile.repairedLight && capeDist < 420;
+      capeLamp.visible = capeOn;
+      capeBeam.visible = capeOn && beamMaterial.uniforms.brightness.value > .013;
+      if (capeOn) {
+        const sweep = time * 1.45 + 2.1, facing = world.bearing(capeSite, eye);
+        capeBeam.rotation.set(-.06, -sweep, 0, 'YXZ');
+        capeLamp.position.set(capeSite.x, 18.2, capeSite.z - 3.1);
+        capeLamp.scale.setScalar(8 + Math.min(36, capeDist * .065));
+        capeLamp.material.opacity = (.16 + .95 * (.5 + .5 * Math.cos(sweep - facing)) ** 7) * (1.15 - light * .78);
+      }
+    }
     function pilot(mode, floor, dt, reset) {
-      const ship = mode.profile.ship, sin = Math.sin(ship.yaw), cos = Math.cos(ship.yaw);
-      const fore = height(ship.x + sin * 2.73, ship.z - cos * 2.73), aft = height(ship.x - sin * 2.73, ship.z + cos * 2.73);
-      const port = height(ship.x - cos, ship.z - sin), starboard = height(ship.x + cos, ship.z + sin);
-      const pitch = (fore - aft) * .146 + .0025 * mode.speed;
-      const roll = (starboard - port) * .21 - .0036 * mode.speed * mode.stick.x;
+      const ship = mode.profile.ship, vKey = mode.profile.vessel || 'skiff';
+      const spec = world.vessels[vKey] || world.vessels.skiff;
+      const sin = Math.sin(ship.yaw), cos = Math.cos(ship.yaw);
+      const probeL = Math.max(2.6, spec.halfL * .78), probeW = Math.max(1, spec.halfW * .82);
+      const fore = height(ship.x + sin * probeL, ship.z - cos * probeL), aft = height(ship.x - sin * probeL, ship.z + cos * probeL);
+      const port = height(ship.x - cos * probeW, ship.z - sin * probeW), starboard = height(ship.x + cos * probeW, ship.z + sin * probeW);
+      const rollSuppress = mode.profile.shipGear && mode.profile.shipGear.stormSail ? .45 : 1;
+      const pitch = ((fore - aft) / (probeL * .54)) * .38 + .0022 * mode.speed;
+      const roll = ((starboard - port) / (probeW * .9)) * .22 * rollSuppress - .0032 * mode.speed * mode.stick.x;
       const grounded = mode.profile.beached;
       const shipY = grounded ? Math.max(-.055, tide + .052) : .34 * (fore + aft) + .16 * (port + starboard);
       vessel.position.set(ship.x, shipY, ship.z); vessel.rotation.set(grounded ? -.011 : pitch, -ship.yaw, grounded ? -.064 : roll, 'YXZ');
-      boat.group.visible = !mode.rowing; skiff.group.visible = mode.rowing;
-      if (mode.rowing) {
+      skiff.group.visible = vKey === 'skiff';
+      boat.group.visible = vKey === 'cutter';
+      caravel.group.visible = vKey === 'caravel';
+      galleon.group.visible = vKey === 'galleon';
+      if (vKey === 'skiff') {
         skiff.patch.visible = mode.profile.hull > 75; skiff.row(time * 2.93, mode.speed, grounded);
+      } else if (vKey === 'cutter') {
+        boat.wheel.rotation.z = lerp(boat.wheel.rotation.z, -mode.stick.x * 2.6, reset ? 1 : 1 - Math.exp(-dt * 11));
+        boat.lever.rotation.x = -.038 * mode.speed;
+        boat.speed.rotation.z = 2.36 - 4.72 * clamp(Math.abs(mode.speed) * 1.944 / 50);
+        boat.strength.rotation.z = 2.36 - 4.72 * mode.profile.hull / 100;
+        boat.compass.rotation.z = ship.yaw + (mode.compassJitter || 0);
+      } else {
+        const tallShip = vKey === 'galleon' ? galleon : caravel;
+        if (tallShip.wheel) tallShip.wheel.rotation.z = lerp(tallShip.wheel.rotation.z, -mode.stick.x * 2.8, reset ? 1 : 1 - Math.exp(-dt * 10));
+        if (tallShip.compass) tallShip.compass.rotation.z = ship.yaw + (mode.compassJitter || 0);
+        tallShip.trimSails(mode.speed, mode.helm, time);
       }
-      boat.wheel.rotation.z = lerp(boat.wheel.rotation.z, -mode.stick.x * 2.6, reset ? 1 : 1 - Math.exp(-dt * 11));
-      boat.lever.rotation.x = -.038 * mode.speed;
-      boat.speed.rotation.z = 2.36 - 4.72 * clamp(Math.abs(mode.speed) * 1.944 / 50);
-      boat.strength.rotation.z = 2.36 - 4.72 * mode.profile.hull / 100;
-      boat.compass.rotation.z = ship.yaw;
       const motion = mode.profile.steady ? 0 : 1;
-      if (mode.land) {
+      const jolt = (mode.shake || 0) * Math.sin(time * 38) * .045;
+      if (mode.diving) {
+        const ds = mode.diving.site;
+        const depthStep = mode.diving.stage || 0;
+        camera.position.set(
+          ds.x + Math.sin(time * .45) * 1.8,
+          tide - 4.2 - depthStep * 1.8 + Math.sin(time * .9) * .18,
+          ds.z + 6.5 - depthStep * 1.6
+        );
+        camera.rotation.set(-.18 + Math.sin(time * .7) * .02, Math.sin(time * .35) * .12, Math.sin(time * .6) * .018, 'YXZ');
+      } else if (mode.land) {
         const eye = mode.pos, walking = Math.hypot(mode.stick.x, mode.stick.y) * motion;
         const rise = sm(0, 2.25, mode.waking);
         camera.position.set(eye.x, floor + 1.683 - rise * .926 + Math.sin(mode.steps * 4.19) * .045 * walking, eye.z);
         camera.rotation.set(mode.pitch + rise * .064, -mode.yaw, .008 * Math.sin(mode.steps * 2.11) * walking, 'YXZ');
       } else {
-        const stand = mode.gear ? world.ahead(ship, mode.yaw, mode.rowing ? .88 : 1.69) : world.ahead(ship, ship.yaw, mode.rowing ? -.94 : -1.48);
-        camera.position.set(stand.x, shipY + (mode.rowing ? 1.37 : 2.3) - pitch * .69 * motion, stand.z);
-        camera.rotation.set(mode.pitch + pitch * .37 * Math.cos(mode.look) * motion, -mode.yaw, roll * .43 * motion, 'YXZ');
+        const stand = mode.gear ? world.ahead(ship, mode.yaw, spec.castZ) : world.ahead(ship, ship.yaw, spec.helmZ);
+        camera.position.set(stand.x, shipY + spec.eyeY - pitch * .69 * motion + jolt, stand.z);
+        camera.rotation.set(mode.pitch + pitch * .37 * Math.cos(mode.look) * motion, -mode.yaw, roll * .43 * motion + jolt * .5, 'YXZ');
       }
-      const fov = mode.gear ? 54 : 62 - sm(0, 2.25, mode.waking) * 12 + clamp(mode.speed * .22, 0, 5) * motion;
+      const fov = mode.diving ? 58 : mode.gear ? 54 : 62 - sm(0, 2.25, mode.waking) * 12 + clamp(mode.speed * .22, 0, 5) * motion;
       if (Math.abs(camera.fov - fov) > .05) {
         camera.fov = lerp(camera.fov, fov, reset ? 1 : 1 - Math.exp(-dt * 7)); camera.updateProjectionMatrix();
       }
@@ -243,16 +339,18 @@ const VoyageScene = (() => {
         for (let index = 0; index < 4; index++) water.spawn(0, 0, time, 0);
       }
       const light = climate(mode, dt, reset), floor = coast(mode, light);
+      updateOceanEntities(mode, light);
       sun.position.y += floor; sun.target.position.y = floor;
-      const spread = mode.land ? 22 : 31;
+      const spread = mode.land ? 22 : 34;
       if (lens.right !== spread) {
         Object.assign(lens, { left: -spread, right: spread, top: spread, bottom: -spread }); lens.updateProjectionMatrix();
       }
       pilot(mode, floor, dt, reset);
+      water.mesh.visible = !mode.diving;
       water.mesh.position.set(camera.position.x, tide, camera.position.z); water.update(time);
       solar.position.copy(camera.position).addScaledVector(env.sunDir, 1130); stars.position.copy(camera.position);
       rainGeo.setDrawRange(0, Gfx.f(720, 1400, 2200) * 6);
-      rain.update(time, camera, rainLevel, UI.W, UI.H);
+      rain.update(time, camera, mode.diving ? 0 : rainLevel, UI.W, UI.H);
       effects(mode, time, light, dt, reset);
     }
     return { scene, camera, update, ripple };

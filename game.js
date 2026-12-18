@@ -36,6 +36,7 @@ require('./src/voyageWorld.js');
 require('./src/voyageFlora.js');
 require('./src/voyageCoast.js');
 require('./src/voyageHarbor.js');
+require('./src/voyageActors.js');
 require('./src/voyageModels.js');
 require('./src/voyageFX.js');
 require('./src/voyageScene.js');

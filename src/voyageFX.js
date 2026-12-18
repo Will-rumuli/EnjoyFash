@@ -120,12 +120,14 @@ const VoyageFX = (() => {
     let tail = 0, budget = 0;
     return (mode, dt, reset, light) => {
       const ship = mode.profile.ship, sideX = Math.cos(ship.yaw), sideZ = Math.sin(ship.yaw);
+      const spec = world.vessels[mode.profile.vessel] || world.vessels.skiff;
       if (reset) { life.fill(0); budget = 0; }
-      budget += Math.abs(mode.speed) * dt * Gfx.f(2.4, 4.3, 6.8) * (mode.rowing ? .42 : 1);
+      budget += Math.abs(mode.speed) * dt * Gfx.f(2.4, 4.3, 6.8) * (mode.rowing ? .42 : 1 + spec.sails * .18);
       while (budget >= 1) {
-        const side = (random() < .5 ? -1 : 1) * (.6 + random()), behind = (mode.rowing ? 1.38 : 2.44) + random() * .95;
+        const side = (random() < .5 ? -1 : 1) * (spec.halfW * .55 + random() * spec.halfW * .65);
+        const behind = spec.halfL * .72 + random() * 1.15;
         positions.setXYZ(tail, ship.x + side * sideX - sideZ * behind, .1, ship.z + side * sideZ + sideX * behind);
-        drift[tail * 2] = sideX * side; drift[tail * 2 + 1] = sideZ * side;
+        drift[tail * 2] = sideX * side * .55; drift[tail * 2 + 1] = sideZ * side * .55;
         life[tail] = .76 + random() * 2.6; tail = (tail + 1) % limit; budget--;
       }
       let any = false;
@@ -278,14 +280,114 @@ const VoyageFX = (() => {
       Fish3D.update(shown, time, .084);
     };
   }
+  function worldAtmosphereFX(scene, height, ripple) {
+    // 1. 营地与月牙洲圣火火星粒子
+    const campFirePos = world.world(world.haven, -7, 23.5);
+    const tribeFirePos = world.world(world.byId.palm, 26.4, world.byId.palm.rz - 8.4);
+    const embers = PG.particles({
+      n: Gfx.f(36, 64, 96), origin: new Vector(campFirePos.x, 2.1, campFirePos.z),
+      dir: new Vector(.08, 1, -.04), spread: .45, speed: 1.9, life: 1.8, gravity: -.35,
+      size: 5.5, drag: .9, t0: 0, dur: 1.8, loop: true, additive: true,
+      color0: new THREE.Color(1, .78, .28), color1: new THREE.Color(1, .22, .04), seed: 512
+    });
+    scene.add(embers.points);
+
+    // 2. 迷雾之阈环形浓雾墙（外海远眺可见灰白海雾屏障，进入核心自动散开）
+    const mistUniforms = { clock: { value: 0 }, opacity: { value: 0 } };
+    const mistRing = new THREE.Mesh(
+      new THREE.CylinderGeometry(world.abyss.rx * .92, world.abyss.rx * 1.02, 54, 40, 6, true),
+      new THREE.ShaderMaterial({
+        uniforms: mistUniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        vertexShader: `uniform float clock; varying vec2 vUv; varying float vWave;
+          void main(){
+            vUv = uv;
+            float th = uv.x * 6.2831853;
+            vec3 p = position;
+            float swell = sin(th * 5. + clock * .35) * 4.5 + cos(th * 9. - clock * .22) * 2.6;
+            p.x += cos(th) * swell; p.z += sin(th) * swell;
+            vWave = .5 + .5 * sin(th * 7. - clock * .28 + uv.y * 3.);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+          }`,
+        fragmentShader: `uniform float opacity; varying vec2 vUv; varying float vWave;
+          void main(){
+            float vert = smoothstep(0., .18, vUv.y) * (1. - smoothstep(.35, 1., vUv.y));
+            float alpha = vert * (.34 + .46 * vWave) * opacity;
+            gl_FragColor = vec4(vec3(.78, .85, .86), alpha);
+          }`
+      })
+    );
+    mistRing.position.set(world.abyss.x, 19, world.abyss.z);
+    mistRing.frustumCulled = false;
+    scene.add(mistRing);
+
+    // 3. 海底沉船/珊瑚窟/亚特兰蒂斯潜点上升气泡与微光水纹
+    const bubbleGeo = new THREE.BufferGeometry();
+    const bCount = 48, bPos = new Float32Array(bCount * 3);
+    bubbleGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
+    const bubbles = new THREE.Points(bubbleGeo, new THREE.PointsMaterial({
+      color: 0x9ef5ec, transparent: true, opacity: .62, depthWrite: false, size: .36, map: Util.glowTex(), blending: THREE.AdditiveBlending
+    }));
+    bubbles.frustumCulled = false;
+    scene.add(bubbles);
+    let lastDiveRipple = 0;
+
+    return (mode, time, light) => {
+      // 篝火火星切换（无名岛营地 / 月牙洲海岸圣火）
+      const nearHavenCamp = mode.land === world.haven && mode.profile.camp && world.distance(mode.pos, campFirePos) < 48;
+      const nearTribeFire = world.distance(mode.pos, tribeFirePos) < 62;
+      embers.points.visible = nearHavenCamp || nearTribeFire;
+      if (embers.points.visible) {
+        if (nearHavenCamp) embers.U.uO.value.set(campFirePos.x, 2.05, campFirePos.z);
+        else embers.U.uO.value.set(tribeFirePos.x, 1.62, tribeFirePos.z);
+        embers.update(time, UI.H);
+      }
+
+      // 迷雾环流墙可见度
+      const abyssDist = world.distance(mode.pos, world.abyss);
+      mistRing.visible = abyssDist < 620 && !mode.diving;
+      if (mistRing.visible) {
+        mistUniforms.clock.value = time;
+        const fadeEye = sm(world.abyss.eyeR - 6, world.abyss.eyeR + 24, abyssDist);
+        mistUniforms.opacity.value = (1 - sm(380, 620, abyssDist)) * (.35 + .45 * light) * (.28 + .72 * fadeEye);
+      }
+
+      // 最近潜水点水下气泡标示
+      let nearSite = null, bestD = 95;
+      for (const ds of world.diveSites) {
+        const d = world.distance(mode.pos, ds);
+        if (d < bestD) { bestD = d; nearSite = ds; }
+      }
+      bubbles.visible = !!nearSite;
+      if (nearSite) {
+        const surfY = height(nearSite.x, nearSite.z);
+        for (let i = 0; i < bCount; i++) {
+          const cyc = (time * (.45 + (i % 5) * .08) + i * .17) % 1;
+          const r = (.8 + (i % 7) * .65) * (nearSite.kind === 'sanctum' ? 2.4 : 1);
+          const a = i * 2.399 + time * .3;
+          const bx = nearSite.x + Math.cos(a) * r;
+          const bz = nearSite.z + Math.sin(a) * r;
+          const by = mode.diving ? -14 + cyc * 13.5 : surfY - 2.6 + cyc * 2.75;
+          bPos[i * 3] = bx; bPos[i * 3 + 1] = by; bPos[i * 3 + 2] = bz;
+        }
+        bubbleGeo.attributes.position.needsUpdate = true;
+        if (!mode.diving && time - lastDiveRipple > 1.35 && bestD < 52) {
+          ripple(nearSite, .55); lastDiveRipple = time;
+        }
+      }
+    };
+  }
   function create(scene, camera, boat, models, height, ripple) {
     const vortex = squall(scene), markers = buoys(scene, models, height);
     const sprayFX = spray(boat), wakeFX = wake(scene, height), shoalFX = seaLife(scene, models, height, ripple);
     const gearFX = tackle(scene, camera, models, height), prizeFX = trophies(scene, camera, models);
+    const atmoFX = worldAtmosphereFX(scene, height, ripple);
     return (mode, time, light, dt, reset) => {
+      const spec = world.vessels[mode.profile.vessel] || world.vessels.skiff;
       vortex(mode, time); markers(mode, time);
-      sprayFX(time, mode.rowing ? 0 : Math.abs(mode.speed), light); wakeFX(mode, dt, reset, light); shoalFX(mode, time, light);
+      sprayFX(time, mode.rowing || mode.diving ? 0 : Math.abs(mode.speed) * (1 + spec.sails * .12), light);
+      wakeFX(mode, dt, reset, light); shoalFX(mode, time, light);
       gearFX(mode, time); prizeFX(mode.prize, time);
+      atmoFX(mode, time, light);
     };
   }
   return { create };
