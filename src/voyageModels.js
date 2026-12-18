@@ -1,7 +1,7 @@
 'use strict';
 
 const VoyageModels = (() => {
-  const world = VoyageWorld, { TAU, sm, clamp, rng } = PG;
+  const world = VoyageWorld, { TAU, sm, clamp, rng, lerp, surface } = PG;
   const Vector = THREE.Vector3;
   function create() {
     const box = new THREE.BoxGeometry(), ball = new THREE.SphereGeometry(1, 9, 6), stone = new THREE.DodecahedronGeometry(1);
@@ -11,6 +11,39 @@ const VoyageModels = (() => {
     const material = properties => new THREE.MeshStandardMaterial(Object.assign({ vertexColors: true, roughness: .78 }, properties));
     const finish = material(), steel = material({ metalness: .48, roughness: .27 }), enamel = material({ roughness: .37 });
     const light = new THREE.MeshBasicMaterial({ vertexColors: true });
+    const catchMat = material({ roughness: .3, metalness: .08, side: THREE.DoubleSide });
+    // 参数化整鱼：纺锤形鱼身 + 背鳍隆起 + 分叉尾鳍 + 烘焙体色渐变、竖纹、眼与鳃盖暗部
+    const fishGeo = (() => {
+      const geo = surface((u, v, out) => {
+        const a = v * TAU, bodyEnd = .84;
+        if (u <= bodyEnd) {
+          const t = u / bodyEnd;
+          const prof = Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(t, .74))), .66);
+          const belly = .86 + .14 * Math.exp(-((t - .42) ** 2) / .08);
+          const top = Math.max(0, Math.sin(a));
+          const rx = .086 * prof * belly, ry = .185 * prof;
+          const ridge = Math.exp(-((t - .58) ** 2) / .02) * top * .042 * prof;
+          out.set(Math.cos(a) * rx * (1 - .22 * top), Math.sin(a) * ry + ridge, -.5 + u * 1.06);
+        } else {
+          const s = (u - bodyEnd) / (1 - bodyEnd);
+          const lobe = Math.pow(Math.abs(Math.sin(a)), .8);
+          out.set(Math.cos(a) * .086 * .24 * (1 - s * .57), Math.sin(a) * (.028 + .22 * lobe * s), -.5 + bodyEnd * 1.06 + s * (.085 + .17 * lobe));
+        }
+      }, 18, 12);
+      const pos = geo.attributes.position, col = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        const top = clamp(y / .18 + .32, 0, 1);
+        let shade = lerp(1.12, .5, Math.pow(top, 1.15));
+        const bars = .93 + .07 * Math.cos(z * 46 + y * 12);
+        const eye = Math.exp(-(((z + .32) ** 2) / .0011 + ((Math.abs(y) - .05) ** 2) / .0009 + ((Math.abs(x) - .05) ** 2) / .0009));
+        const gill = Math.exp(-((z + .255) ** 2) / .0003) * sm(.01, .08, Math.abs(y));
+        shade *= bars * (1 - .82 * eye) * (1 - .26 * gill);
+        col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = clamp(shade, .18, 1.28);
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      return geo;
+    })();
     const timber = material({ map: Gfx.tex(256, 64, (ctx, width, height) => {
       const random = rng(821);
       ctx.fillStyle = '#f6f3ee'; ctx.fillRect(0, 0, width, height);
@@ -375,7 +408,7 @@ const VoyageModels = (() => {
       const market = new THREE.Group(); group.add(market);
       harbor.town(land, market, lights, true);
       harbor.quay(land, market, lights);
-      const planks = batch(), stalls = batch(), fittings = batch(), cloth = batch(), lanterns = batch();
+      const planks = batch(), stalls = batch(), fittings = batch(), cloth = batch(), lanterns = batch(), catchPool = batch();
       const plaque = Gfx.tex(512, 128, (ctx, width, height) => {
         ctx.fillStyle = '#153c42'; ctx.fillRect(0, 0, width, height);
         ctx.strokeStyle = '#bfd9bd'; ctx.lineWidth = 4; ctx.strokeRect(9, 9, width - 18, height - 18);
@@ -414,15 +447,29 @@ const VoyageModels = (() => {
         cloth.block(index % 2 ? 0xd5cab0 : paint, across, 3.96, -18.93, .546, .31, .047);
       }
       planks.block(0xca9969, 0, 2.3, -20.28, 6.73, .13, 1.36);
+      const speciesPool = [world.fish[land.bid]?.[2] || 0x8ea6ad, 0x9db3b8, 0xc28470, 0xcbb586, 0x7d989c];
       for (let boxId = -2; boxId <= 2; boxId++) {
         const center = boxId * 1.23;
         planks.block(0x69432f, center, 2.48, -20.16, 1.13, .13, .89, .29);
         for (const sign of [-1, 1]) planks.block(0xa4774e, center + sign * .55, 2.54, -20.16, .075, .2, .95, .29);
-        for (let index = 0; index < 4; index++) {
-          const across = center - .35 + index * .23, hue = boxId === 1 ? 0xc98166 : index % 2 ? 0x97c2c7 : 0xb5b6b8;
-          fittings.oval(hue, across, 2.59, -20.15, .098, .076, .311, .29, -.12);
-          fittings.tube(hue, [across + .03, 2.66, -20.37], [across + .039, 2.702, -20.51], .027, .093, 3);
-          fittings.oval(0x213037, across - .022, 2.582, -19.94, .017, .011, .021);
+        fittings.oval(0xe4eeee, center, 2.565, -20.14, .5, .035, .37, .29);
+        const count = boxId === 0 ? 1 : 2;
+        for (let index = 0; index < count; index++) {
+          const tone = speciesPool[(boxId + index + 7) % speciesPool.length];
+          const len = index ? .38 : .46 + (boxId & 1 ? .04 : 0);
+          catchPool.stamp(fishGeo, tone, center + (count === 1 ? 0 : index ? -.2 : .2), 2.66 + index * .03,
+            -20.14 + (index ? .07 : -.02), len * .72, len, len, index ? .1 : -.08, (index ? -.24 : .26) + boxId * .07, index ? .18 : -.12);
+        }
+        if (boxId === 1) for (let s = 0; s < 7; s++) {
+          const a = s * 1.9;
+          fittings.oval(s % 2 ? 0x4d5a63 : 0x6a5a4d, center + Math.cos(a) * .24, 2.62 + (s % 3) * .035, -20.14 + Math.sin(a) * .18, .085, .045, .065, 0, a);
+        }
+      }
+      // 棚檐垂挂的鲜鱼串与旧麻绳
+      for (const hx of [-2.55, -1.15, 1.2, 2.55]) {
+        fittings.tube(0x8b7a5e, [hx, 4.16, -18.96], [hx, 3.36, -18.96], .012);
+        for (let k = 0; k < 3; k++) {
+          catchPool.stamp(fishGeo, k === 1 ? 0xb47a67 : 0x8fa6ac, hx, 3.92 - k * .2, -18.96, .15, .2, .29, 1.48, k * .35, 0);
         }
       }
       for (const [across, along] of land.crates) {
@@ -442,8 +489,9 @@ const VoyageModels = (() => {
         else cloth.block(index % 2 ? paint : 0xecc884, across, 3.11, -8.4, .43, 1.11, .04, .14);
       }
       planks.mesh(market, timber); stalls.mesh(market); fittings.mesh(market, steel); cloth.mesh(market);
+      catchPool.mesh(market, catchMat);
       lanterns.mesh(market, lights, false);
-      const life = actors.populateHarborLife(land, market, floorFn);
+      const life = actors.populateHarborLife(land, market, floorFn, lights);
       const skiffs = [skiff(market, land, 1), skiff(market, land, -1)];
       return { market, skiffs, actors: life.actors };
     }

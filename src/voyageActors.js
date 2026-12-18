@@ -3,6 +3,7 @@
 const VoyageActors = (() => {
   const world = VoyageWorld, { TAU, clamp, lerp, sm, rng, noise3, surface } = PG;
   const V3 = THREE.Vector3;
+  const shade = (hex, k) => new THREE.Color(hex).multiplyScalar(k).getHex();
 
   function makeTextures() {
     const skinCanvas = Platform.createCanvas(256, 256), sg = skinCanvas.getContext('2d');
@@ -164,13 +165,22 @@ const VoyageActors = (() => {
     return geo;
   }
 
-  function buildLimbGeometry(rTop, rMid, rBot, len) {
-    return surface((u, v, out) => {
+  function buildLimbGeometry(rTop, rMid, rBot, len, cuff = 0) {
+    const geo = surface((u, v, out) => {
       const th = u * TAU;
       const r = v < .5 ? lerp(rTop, rMid, v * 2) : lerp(rMid, rBot, (v - .5) * 2);
-      const crease = Math.sin(v * Math.PI * 5 + Math.cos(th) * 2) * .003;
-      out.set(Math.sin(th) * (r + crease), -v * len, Math.cos(th) * (r * .92 + crease));
-    }, 12, 8);
+      const flare = cuff ? cuff * sm(.72, .9, v) * (1 - sm(.94, 1, v)) : 0;
+      const crease = Math.sin(v * Math.PI * 5 + Math.cos(th) * 2) * .003 + Math.sin(th * 3 + v * 14) * .0022;
+      out.set(Math.sin(th) * (r + crease + flare), -v * len, Math.cos(th) * (r * .92 + crease + flare));
+    }, 12, 10);
+    const pos = geo.attributes.position, colors = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const y = -pos.getY(i) / len;
+      const seam = 1 - .1 * Math.exp(-((y - .5) ** 2) / .006) - .09 * sm(.7, .96, y);
+      colors[i * 3] = colors[i * 3 + 1] = colors[i * 3 + 2] = clamp(seam, .72, 1.02);
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return geo;
   }
 
   const ARCHETYPES = {
@@ -210,13 +220,33 @@ const VoyageActors = (() => {
     const glowPearl = new THREE.MeshStandardMaterial({
       color: 0xfff0d4, emissive: 0xffcf86, emissiveIntensity: .65, roughness: .22
     });
+    const stoneMat = material({ roughness: .94 });
+    const netMat = new THREE.MeshStandardMaterial({
+      map: Gfx.tex(128, 128, (ctx, w, h) => {
+        ctx.clearRect(0, 0, w, h);
+        ctx.strokeStyle = 'rgba(70,56,38,.94)'; ctx.lineWidth = 2.4;
+        for (let i = -h; i < w + h; i += 16) {
+          ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i + h, h); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(i + h, 0); ctx.lineTo(i, h); ctx.stroke();
+        }
+      }),
+      transparent: true, alphaTest: .3, side: THREE.DoubleSide, roughness: .92
+    });
+    const gullBodyMat = new THREE.MeshStandardMaterial({ color: 0x6f787a, roughness: .86 });
+    const gullWingMat = new THREE.MeshStandardMaterial({ color: 0xd2d9d6, roughness: .82, side: THREE.DoubleSide });
+    const gullBodyGeo = new THREE.SphereGeometry(.09, 7, 5);
+    const gullWingGeo = (() => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, .15, .56, .03, .03, .48, .035, -.13, 0, 0, -.08], 3));
+      g.setIndex([0, 1, 2, 0, 2, 3]); g.computeVertexNormals();
+      return g;
+    })();
     const shared = {
       head: buildHeadGeometry(),
       torsoShort: buildTorsoGeometry(false, 1),
       torsoRobe: buildTorsoGeometry(true, .96),
-      arm: buildLimbGeometry(.058, .048, .038, .54),
+      arm: buildLimbGeometry(.058, .048, .038, .54, .017),
       leg: buildLimbGeometry(.078, .062, .048, .76),
-      hand: new THREE.BoxGeometry(.042, .082, .058),
       boot: new THREE.BoxGeometry(.096, .105, .215)
     };
 
@@ -234,7 +264,7 @@ const VoyageActors = (() => {
     }
 
     // 构建一尊解剖比例写实、衣纹细节丰富的 3D 人物
-    function buildHuman(archetypeKey, seed = 1, accentColor) {
+    function buildHuman(archetypeKey, seed = 1, accentColor, biome = 'pine') {
       const cfg = ARCHETYPES[archetypeKey] || ARCHETYPES.sailor;
       const root = new THREE.Group();
       const scaleH = cfg.height / 1.75;
@@ -244,26 +274,27 @@ const VoyageActors = (() => {
       bodyPivot.position.y = .88;
       root.add(bodyPivot);
 
-      // 下肢与绑腿、旧皮靴（即便是长袍也露出靴尖与脚踝，决不悬浮）
-      const legsBatch = batch(), bootsBatch = batch();
+      // 下肢、绑腿与旧皮靴：独立髋关节枢轴，支持待机重心微移与行走摆动
+      const legPivots = [];
       for (const side of [-1, 1]) {
-        const hipX = side * .096;
+        const pivot = new THREE.Group();
+        pivot.position.set(side * .096, 0, 0);
+        bodyPivot.add(pivot);
+        legPivots.push(pivot);
         if (!cfg.robe) {
           const legMesh = new THREE.Mesh(tintGeo(shared.leg, cfg.pants), clothBase);
-          legMesh.position.set(hipX, 0, 0);
           legMesh.rotation.x = side > 0 ? .03 : -.02;
           legMesh.castShadow = legMesh.receiveShadow = true;
-          bodyPivot.add(legMesh);
-          // 小腿麻布绑腿环
-          for (let wrap = 0; wrap < 4; wrap++) {
-            legsBatch.tube(0x8d826e, [hipX, -.46 - wrap * .055, 0], [hipX, -.505 - wrap * .055, 0], .054 - wrap * .002, .052 - wrap * .002, 10);
-          }
+          pivot.add(legMesh);
         }
-        bootsBatch.block(0x3a2a1e, hipX, -.825, .036, .094, .105, .21);
-        bootsBatch.block(0x241a12, hipX, -.868, .038, .101, .028, .222);
+        const boot = new THREE.Mesh(tintGeo(shared.boot, 0x3a2a1e), leatherBase);
+        boot.position.set(0, -.825, .036);
+        boot.castShadow = true;
+        pivot.add(boot);
+        const sole = new THREE.Mesh(tintGeo(shared.boot, 0x221810), leatherBase);
+        sole.position.set(0, -.866, .04); sole.scale.set(1.05, .3, 1.05);
+        pivot.add(sole);
       }
-      if (!cfg.robe) legsBatch.mesh(bodyPivot, clothBase);
-      bootsBatch.mesh(bodyPivot, leatherBase);
 
       // 躯干与衣襟、腰带、围裙/披肩
       const coatColor = accentColor && archetypeKey === 'fishmonger' ? accentColor : cfg.coat;
@@ -272,12 +303,38 @@ const VoyageActors = (() => {
       torsoMesh.castShadow = torsoMesh.receiveShadow = true;
       bodyPivot.add(torsoMesh);
 
+      const accent = accentColor || cfg.inner;
       const garment = batch(), leather = batch(), metal = batch();
       // 交领中衣领口与腰封
       garment.tube(cfg.inner, [-.055, .49, .062], [.018, .33, .122], .028, .022, 6);
       garment.tube(cfg.inner, [.055, .49, .062], [-.018, .33, .122], .028, .022, 6);
       leather.tube(0x3f2d1e, [0, .035, 0], [0, .095, 0], .178, .175, 16);
       metal.block(0xb8934b, 0, .065, .168, .052, .048, .018);
+      // 肩线、短褂层叠下摆与长袍前襟滚边
+      for (const s of [-1, 1]) garment.oval(shade(coatColor, .9), s * .176, .472, .004, .076, .052, .088, 0, 0, s * .26);
+      if (cfg.robe) {
+        garment.tube(shade(accent, .86), [.012, .08, .139], [.018, -.5, .186], .012, .016, 6);
+      } else {
+        garment.tube(coatColor, [0, .025, 0], [0, -.235, 0], .177, .217, 16);
+        garment.tube(shade(coatColor, .72), [0, -.235, 0], [0, -.262, 0], .215, .222, 16);
+        for (let b = 0; b < 3; b++) metal.oval(0xc19a52, .012, .395 - b * .092, .139, .012, .012, .008);
+      }
+      // 港埠色布腰带结与垂穗
+      garment.tube(accent, [0, .01, 0], [0, .05, 0], .183, .181, 16);
+      garment.oval(shade(accent, .92), .118, .022, .143, .034, .03, .026);
+      garment.tube(shade(accent, .88), [.118, .01, .148], [.086, -.2, .158], .026, .017, 6);
+      garment.tube(shade(accent, .8), [.098, .012, .152], [.128, -.15, .16], .021, .014, 6);
+      // 地域服饰层次：雪港毛领、沙洲披巾、椰岛草饰、窑港皮肩
+      if (biome === 'snow') {
+        garment.oval(0xd4cec0, 0, .49, -.01, .228, .062, .15);
+        garment.tube(0xd9d3c6, [.12, .45, .09], [.17, .1, .09], .05, .032, 6);
+      } else if (biome === 'dune') {
+        garment.block(0xe9e0c9, 0, .465, -.005, .28, .13, .15, .05);
+      } else if (biome === 'palm' && archetypeKey !== 'elder') {
+        garment.oval(0x8e8a56, .17, .46, .02, .07, .05, .08);
+      } else if (biome === 'basalt') {
+        for (const s of [-1, 1]) leather.oval(0x5a402a, s * .188, .468, .002, .066, .045, .082, 0, 0, s * .24);
+      }
 
       if (cfg.apron) {
         // 写实皮质/粗布工匠围裙
@@ -346,16 +403,22 @@ const VoyageActors = (() => {
       }
       // 颅发与发髻 / 编发 / 胡须
       hairBatch.oval(cfg.hair, 0, .156, -.014, .076, .078, .089);
+      const kerchief = archetypeKey === 'fishmonger' || archetypeKey === 'innkeeper';
       if (cfg.cape) {
         // 部落长老白发编辫
         for (let i = -3; i <= 3; i++) {
           const a = i * .36 + Math.PI;
           hairBatch.tube(cfg.hair, [Math.sin(a) * .068, .15, Math.cos(a) * .074], [Math.sin(a) * .088, -.02, Math.cos(a) * .082], .013, .008, 6);
         }
-      } else {
-        // 束发发髻
+      } else if (!kerchief) {
+        // 束发发髻与学者木簪
         hairBatch.oval(cfg.hair, 0, .238, -.028, .032, .028, .034);
         headGear.ring(0x5e4a35, 0, .218, -.026, .028, .006, Math.PI / 2);
+        if (archetypeKey === 'scholar') headGear.tube(0x9b7a45, [-.082, .238, -.028], [.082, .242, -.028], .007, .006, 6);
+      } else {
+        // 酒馆掌柜与鱼贩的旧布包头巾
+        headGear.oval(shade(accentColor || 0x8d7b63, .95), 0, .168, -.032, .084, .078, .092);
+        headGear.tube(shade(accentColor || 0x8d7b63, .82), [0, .205, -.038], [0, .236, -.05], .048, .022, 10);
       }
       if (cfg.beard === 'full') {
         hairBatch.oval(cfg.hair, 0, .052, .052, .056, .052, .048);
@@ -395,10 +458,18 @@ const VoyageActors = (() => {
         const sleeve = new THREE.Mesh(tintGeo(shared.arm, coatColor), cfg.hat === 'souwester' ? leatherBase : clothBase);
         sleeve.castShadow = true;
         arm.add(sleeve);
-        const hand = new THREE.Mesh(tintGeo(shared.hand, cfg.skin), skinBase);
-        hand.position.set(0, -.56, .012);
+        // 写实手掌：掌骨 + 四指 + 拇指，合批为单网格
+        const hb = batch();
+        hb.oval(cfg.skin, 0, -.004, .004, .042, .052, .025);
+        for (let f = 0; f < 4; f++) {
+          const fx = (f - 1.5) * .0205;
+          hb.tube(cfg.skin, [fx, -.04, .008], [fx * 1.16, -.092 - (f === 1 || f === 2 ? .007 : 0), .02], .0092, .0066, 5);
+        }
+        hb.tube(cfg.skin, [side * .032, -.012, .01], [side * .058, -.054, .026], .0105, .007, 5);
+        const hand = hb.mesh(arm, skinBase);
+        hand.position.set(0, -.545, .006);
+        hand.rotation.x = -.14;
         hand.castShadow = true;
-        arm.add(hand);
       }
 
       // 角色手持写实道具
@@ -440,17 +511,38 @@ const VoyageActors = (() => {
       }
 
       return {
-        group: root, bodyPivot, headPivot, armL, armR, seed, prop: cfg.prop,
+        group: root, bodyPivot, headPivot, armL, armR, legL: legPivots[0], legR: legPivots[1], seed, prop: cfg.prop,
         baseYaw: 0
       };
     }
 
     // 构建港口各个交互街区的写实陈设（酒馆外廊桌席、杂货商货摊、行会告示栏、部落圣火）
-    function populateHarborLife(land, marketGroup, floorFn) {
+    function populateHarborLife(land, marketGroup, floorFn, lightsMat) {
       const group = new THREE.Group();
       marketGroup.add(group);
-      const wood = batch(), wares = batch(), iron = batch(), glow = batch();
+      const wood = batch(), wares = batch(), iron = batch(), glow = batch(), stone = batch();
       const yAt = (ax, inland) => floorFn ? floorFn(ax, land.rz - inland) : world.ground(land, ax, land.rz - inland);
+      const setFrame = (ax, inland, yaw = 0) => {
+        const y = yAt(ax, inland);
+        for (const b of [wood, wares, iron, glow, stone]) b.frame(ax, y, -inland, yaw);
+        return y;
+      };
+      const resetFrames = () => { for (const b of [wood, wares, iron, glow, stone]) b.frame(); };
+      function barrel(color, x, z, y, r = .3, h = .84) {
+        wood.tube(color, [x, y, z], [x, y + h * .5, z], r * .84, r, 10);
+        wood.tube(shade(color, .92), [x, y + h * .5, z], [x, y + h, z], r, r * .8, 10);
+        iron.ring(0x3f3a31, x, y + h * .27, z, r * .93, .022, Math.PI / 2);
+        iron.ring(0x3f3a31, x, y + h * .73, z, r * .93, .022, Math.PI / 2);
+        wares.oval(shade(color, .68), x, y + h + .01, z, r * .78, .025, r * .78);
+      }
+      function crate(color, x, z, y, w = .62, h = .52, d = .56) {
+        wood.block(color, x, y + h * .5, z, w, h, d);
+        for (const s of [-1, 1]) {
+          wood.block(shade(color, .84), x + s * (w / 2 - .022), y + h * .5, z, .05, h + .03, d + .04);
+          wood.block(shade(color, .9), x, y + h * .5, z + s * (d / 2 - .022), w + .04, h + .02, .05);
+        }
+        wood.block(shade(color, .76), x, y + h - .025, z, w + .05, .05, d + .05);
+      }
 
       // 1. 酒馆外廊木桌、海图、黄铜罗盘与陶酒坛
       {
@@ -507,15 +599,164 @@ const VoyageActors = (() => {
         glow.oval(0xffe08a, 0, .44, 0, .13, .24, .13);
       }
 
-      wood.frame(); wares.frame(); iron.frame(); glow.frame();
+      // 5. 集市木轮货车：车厢、六辐木轮、麻袋与货箱
+      {
+        setFrame(5.7, 16.6, .42);
+        wood.block(0x765233, 0, .58, 0, 1.52, .12, .94);
+        wood.block(0x845c39, 0, .32, 0, 1.36, .36, .8);
+        for (const s of [-1, 1]) {
+          wood.block(0x5a3e28, s * .8, .62, 0, .085, .96, 1);
+          const wx = s * 1.07, wy = .47, wz = -.05;
+          iron.ring(0x3d3328, wx, wy, wz, .45, .055, 0, Math.PI / 2);
+          iron.tube(0x3b2c20, [wx, wy, wz], [wx + .06, wy, wz], .06, .055, 6);
+          for (let k = 0; k < 6; k++) {
+            const a = k * TAU / 6;
+            iron.tube(0x4e3a2a, [wx, wy, wz], [wx, wy + Math.sin(a) * .42, wz + Math.cos(a) * .42], .024, .02, 5);
+          }
+          wood.tube(0x63452d, [s * .38, .62, .48], [s * .34, .56, 1.34], .036, .03, 6);
+        }
+        crate(0x8a6644, -.34, .26, .64, .62, .34, .46);
+        crate(0x82603f, .38, .24, .64, .56, .34, .44);
+        wares.oval(0x9a8763, -.36, .83, -.2, .22, .24, .19);
+        barrel(0x6d4b2e, .42, -.24, .64, .19, .54);
+      }
+
+      // 6. 渔网晾晒架：木桩、麻绳与垂坠网面
+      {
+        const ax = -6.2, inland = 21.9, yaw = .12;
+        setFrame(ax, inland, yaw);
+        for (const s of [-1, 1]) {
+          wood.tube(0x5f452e, [s * 1.18, 0, 0], [s * 1.14, 2.08, 0], .06, .045, 8);
+          wood.tube(0x5a402a, [s * 1.18, 1.02, 0], [s * 1.14, 2.02, 0], .022, .02, 5);
+          stone.rock(0x6f6a60, s * 1.18, .04, 0, .22, .12, .2, s * .3);
+          for (let f = 0; f < 3; f++) wares.oval(f % 2 ? 0xb1553a : 0xcbb78b, s * (1.04 - f * .07), .62 - f * .02, -.12 - f * .05, .055, .07, .055);
+        }
+        wood.tube(0x684c32, [-1.32, 2.04, 0], [1.32, 2.04, 0], .046, .042, 8);
+        const net = PG.surface((u, v, out) => out.set((u - .5) * 2.25, 1.98 - v * 1.42, -Math.sin(v * Math.PI) * .16), 8, 6);
+        const nuv = net.attributes.uv;
+        for (let i = 0; i < nuv.count; i++) nuv.setXY(i, nuv.getX(i) * 5.2, nuv.getY(i) * 3.1);
+        const netMesh = new THREE.Mesh(net, netMat);
+        netMesh.position.set(ax, yAt(ax, inland), -inland); netMesh.rotation.y = yaw;
+        group.add(netMesh);
+      }
+
+      // 7. 酒馆侧门酒桶、货箱堆与码头缆绳浮标
+      for (const [ax, inland, list] of [
+        [-6.55, 15.4, [[0, 0, .32, .92, 0x6b4a2d], [.52, .14, .28, .78, 0x725032], [-.36, .58, .26, .72, 0x5f4128]]],
+        [5.8, 20.4, [[0, 0, .3, .86, 0x69482c], [.52, .18, .26, .72, 0x745233], [1, -.1, .3, .88, 0x60432a]]]
+      ]) {
+        setFrame(ax, inland, .2);
+        for (const [x, z, r, h, c] of list) barrel(c, x, z, 0, r, h);
+      }
+      {
+        setFrame(9.2, 8.3, -.2);
+        crate(0x8b6645, 0, 0, 0, .68, .5, .58);
+        crate(0x8b6645, .06, .04, .5, .58, .42, .5);
+        crate(0x7b5a3c, .82, .1, 0, .6, .46, .54);
+        wares.tube(0xb49b6b, [-.3, .02, .7], [.36, .3, .82], .035, .03, 6);
+      }
+      {
+        setFrame(-5.8, 8.6, .5);
+        iron.tube(0x3a3d3c, [0, .08, 0], [0, 1.46, 0], .06, .075, 8);
+        iron.ring(0x3a3d3c, 0, 1.56, 0, .11, .028);
+        iron.tube(0x313433, [-.46, 1.12, 0], [.46, 1.12, 0], .042, .042, 7);
+        for (const s of [-1, 1]) {
+          iron.tube(0x333635, [0, .1, 0], [s * .44, .36, 0], .06, .048, 7);
+          iron.tube(0x2e3130, [s * .44, .36, 0], [s * .58, .5, 0], .075, .03, 6);
+        }
+        for (const [bx, bz, c] of [[.8, .3, 0xc25a3a], [1.25, .58, 0xd8c9a4], [1.55, .1, land.paint]]) {
+          wares.oval(c, bx, .16, bz, .17, .22, .17);
+          wares.tube(0x4a3a2a, [bx, .34, bz], [bx + .05, .5, bz], .045, .015, 5);
+        }
+        wares.ring(0xa08c66, -.55, .06, .52, .36, .055, Math.PI / 2);
+        wares.ring(0xa08c66, -.55, .12, .52, .3, .05, Math.PI / 2);
+      }
+
+      // 8. 晾衣绳
+      {
+        setFrame(-9.3, 23.4, .05);
+        for (const s of [-1, 1]) wood.tube(0x5d422c, [s * 1.35, 0, 0], [s * 1.3, 2.3, 0], .05, .038, 8);
+        wood.tube(0x54412f, [-1.35, 2.25, 0], [1.35, 2.25, 0], .02, .02, 5);
+        const laundry = [0xd9d2c0, land.paint, 0xb9a98a, 0xe4dccb, 0x6f858c];
+        for (let i = 0; i < 5; i++) {
+          wares.block(laundry[i % laundry.length], -.94 + i * .46, 1.9 + (i % 2) * .1, .02, .36, .72 + (i % 3) * .08, .018, .1, i * .13);
+        }
+      }
+
+      // 9. 鱼市角落的航钟
+      {
+        const bx = land.id === 'palm' ? 4.7 : 4.55, inland = 23.6;
+        setFrame(bx, inland, -.12);
+        wood.block(0x5c412c, 0, 1.3, 0, .17, 2.6, .17);
+        wood.block(0x66482f, .24, 2.42, 0, .62, .11, .13);
+        iron.tube(0xb98d42, [.44, 2.38, 0], [.44, 2.24, 0], .12, .24, 12);
+        iron.ring(0xc39a4e, .44, 2.06, 0, .09, .016);
+        wares.oval(0x3d3125, .44, 2.22, 0, .06, .08, .06);
+        wood.tube(0xa28c64, [.44, 2.42, 0], [.42, 1.72, .06], .015, .013, 5);
+        stone.rock(0x716b60, 0, .08, 0, .26, .16, .24, .4);
+      }
+
+      // 10. 酒馆外廊剧目木牌
+      {
+        const menuMap = Gfx.tex(256, 160, (ctx, w, h) => {
+          ctx.fillStyle = '#2c2218'; ctx.fillRect(0, 0, w, h);
+          ctx.strokeStyle = '#a98a5b'; ctx.lineWidth = 5; ctx.strokeRect(6, 6, w - 12, h - 12);
+          ctx.fillStyle = '#f2e3c2'; ctx.textAlign = 'center'; ctx.font = 'bold 26px serif';
+          ctx.fillText('海风酒馆', w / 2, 40);
+          ctx.font = '18px serif'; ctx.fillStyle = '#d9c7a4';
+          ctx.fillText('热鱼汤 · 麦酒 · 烤饼', w / 2, 78);
+          ctx.fillText('潮船靠岸 头一盏半价', w / 2, 108);
+          ctx.fillStyle = '#b9563f'; ctx.fillText('今夜：老船长讲沉船旧事', w / 2, 136);
+        }, { clamp: true });
+        const menu = new THREE.Mesh(new THREE.PlaneGeometry(.78, .5), new THREE.MeshBasicMaterial({ map: menuMap }));
+        menu.position.set(-9.15, yAt(-9.15, 14.0) + 1.15, -13.98); menu.rotation.y = .2;
+        group.add(menu);
+        setFrame(-9.15, 14.05, .2);
+        for (const s of [-1, 1]) wood.tube(0x5c4029, [s * .34, 0, 0], [s * .34, 1.38, 0], .03, .024, 6);
+      }
+
+      // 11. 游方学者的书案与浑天仪（有学者的港口）
+      if (land.scholarSpot) {
+        setFrame(-3.7, 25.6, .25);
+        wood.block(0x5a3e28, 0, .72, 0, .9, .07, .62);
+        for (const sx of [-.36, .36]) for (const sz of [-.24, .24]) wood.block(0x46301e, sx, .36, sz, .07, .72, .07);
+        wares.block(0xe6dabe, -.08, .762, 0, .52, .012, .42, 0, .06);
+        for (let s = 0; s < 3; s++) wares.tube(0xe9dfc6, [-.24 + s * .06, .79, .12 - s * .06], [.1 + s * .04, .79, .12 - s * .06], .022, .022, 6);
+        wares.block(0x273a44, -.24, .81, -.14, .22, .04, .17, .08);
+        wares.block(0x6d3a2c, .22, .8, -.13, .19, .035, .15, -.12);
+        iron.ring(0xc49a4e, .18, .9, .08, .1, .01, 0, .4);
+        iron.ring(0xc49a4e, .18, .9, .08, .1, .01, 1.1, -.3);
+        iron.tube(0xc49a4e, [.18, .78, .08], [.18, .98, .08], .012, .008, 5);
+        glow.oval(0xffd27f, -.36, .86, -.16, .045, .07, .045);
+      }
+
+      // 12. 月牙洲部落图腾木桩
+      if (land.id === 'palm') {
+        for (const [ax, inland, yaw] of [[25, 12, .2], [30.7, 11.6, -.3]]) {
+          setFrame(ax, inland, yaw);
+          wood.tube(0x5c4630, [0, 0, 0], [0, 2.5, .05], .09, .07, 8);
+          for (let f = 0; f < 2; f++) {
+            wares.oval(0x7d6a4f, 0, .9 + f * .76, .11, .115, .14, .06);
+            wares.oval(0x2b2620, -.045, 1 + f * .76, .155, .022, .014, .012);
+            wares.oval(0x2b2620, .045, 1 + f * .76, .155, .022, .014, .012);
+            wares.block(0x2b2620, 0, .86 + f * .76, .158, .09, .016, .012);
+            wares.tube(0x8d7650, [-.16, 1.45 + f * .76, 0], [.16, 1.45 + f * .76, 0], .03, .025, 6);
+          }
+          for (const s of [-1, 1]) wares.tube(0xd4c9ad, [s * .08, 2.15, .09], [s * .13, 1.92, .13], .026, .016, 5);
+          stone.rock(0x5c574f, 0, .07, 0, .24, .14, .22, .5);
+        }
+      }
+
+      resetFrames();
       wood.mesh(group, timber);
       wares.mesh(group, clothBase);
       iron.mesh(group, brassMat);
-      glow.mesh(group, new THREE.MeshBasicMaterial({ vertexColors: true }), false);
+      stone.mesh(group, stoneMat);
+      glow.mesh(group, lightsMat || new THREE.MeshBasicMaterial({ vertexColors: true }), false);
 
       // 生成全港口写实 3D NPC 实例
       const actors = (land.npcs || []).map((npc, idx) => {
-        const rig = buildHuman(npc.archetype, idx + land.seed * 13, land.paint);
+        const rig = buildHuman(npc.archetype, idx + land.seed * 13, land.paint, land.biome);
         const ny = yAt(npc.lx, land.rz - npc.lz);
         rig.group.position.set(npc.lx, ny, npc.lz - land.rz);
         rig.baseYaw = npc.yaw;
@@ -525,6 +766,36 @@ const VoyageActors = (() => {
         return rig;
       });
 
+      // 沿横街往返搬运的水手，让港口有人间烟火气
+      {
+        const walker = buildHuman('sailor', 73 + land.seed * 7, land.paint, land.biome);
+        const inland = 13.55, x0 = -17, x1 = 17;
+        walker.group.position.set(x0, yAt(x0, inland), -inland);
+        walker.walk = { x0, x1, inland, speed: .68 + (land.seed % 1) * .16, offset: land.seed * 5.3 };
+        walker.floorFn = yAt;
+        group.add(walker.group);
+        actors.push(walker);
+      }
+
+      // 盘旋的海鸥
+      for (let i = 0; i < 4; i++) {
+        const gull = new THREE.Group();
+        const body = new THREE.Mesh(gullBodyGeo, gullBodyMat);
+        body.scale.set(.62, .55, 1.55);
+        body.castShadow = false;
+        const wingR = new THREE.Mesh(gullWingGeo, gullWingMat);
+        const wingL = new THREE.Mesh(gullWingGeo, gullWingMat);
+        wingL.scale.x = -1;
+        gull.add(body, wingL, wingR);
+        group.add(gull);
+        actors.push({
+          gull: true, group: gull, wingL, wingR, seed: i + land.seed,
+          cx: (i % 2 ? 1 : -1) * (6 + i * 3.5), cz: -13 - (i % 3) * 4.5,
+          cy: 10.5 + i * 1.8, rx: 13 + i * 3.2, rz: 8 + i * 2.6,
+          speed: .2 + i * .035, phase: land.seed + i * 1.7
+        });
+      }
+
       return { group, actors };
     }
 
@@ -532,6 +803,36 @@ const VoyageActors = (() => {
     function updateActors(actors, land, playerPos, time) {
       if (!actors) return;
       for (const rig of actors) {
+        if (rig.gull) {
+          const a = time * rig.speed + rig.phase;
+          const x = rig.cx + Math.cos(a) * rig.rx, z = rig.cz + Math.sin(a) * rig.rz;
+          rig.group.position.set(x, rig.cy + Math.sin(time * .68 + rig.phase) * 1.5, z);
+          rig.group.rotation.y = Math.atan2(-Math.sin(a) * rig.rx, Math.cos(a) * rig.rz);
+          rig.group.rotation.z = Math.sin(time * 1.15 + rig.phase) * .16;
+          const flap = Math.sin(time * 7.2 + rig.phase) * .52;
+          rig.wingR.rotation.z = .14 + flap;
+          rig.wingL.rotation.z = -.14 - flap;
+          continue;
+        }
+        if (rig.walk) {
+          const { x0, x1, inland, speed, offset } = rig.walk;
+          const span = x1 - x0, lap = (time * speed + offset) % (span * 2);
+          const dir = lap < span ? 1 : -1;
+          const x = x0 + (dir > 0 ? lap : span * 2 - lap);
+          rig.group.position.set(x, rig.floorFn(x, inland), -inland);
+          rig.group.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+          const pace = time * 4.4 * speed + rig.seed;
+          const stride = Math.sin(pace);
+          rig.bodyPivot.position.y = .88 + Math.abs(Math.cos(pace)) * .016;
+          rig.bodyPivot.rotation.z = Math.sin(pace) * .03;
+          if (rig.legL) rig.legL.rotation.x = stride * .4;
+          if (rig.legR) rig.legR.rotation.x = -stride * .4;
+          rig.armL.rotation.x = -.14 - stride * .28;
+          rig.armR.rotation.x = -.2 + stride * .28;
+          rig.headPivot.rotation.y = Math.sin(pace * .5) * .12;
+          rig.headPivot.rotation.x = 0;
+          continue;
+        }
         const t = time * 1.9 + rig.seed;
         rig.bodyPivot.position.y = .88 + Math.sin(t) * .009;
         rig.bodyPivot.rotation.z = Math.sin(t * .5) * .014;
@@ -544,7 +845,7 @@ const VoyageActors = (() => {
           rig.armR.rotation.x = -.24 - Math.sin(t * .8) * .045;
         }
         let targetHeadYaw = Math.sin(t * .35) * .14;
-        if (playerPos) {
+        if (playerPos && rig.npc) {
           const dist = world.distance(playerPos, rig.npc.point);
           if (dist < 7.5) {
             const worldToPlayer = Math.atan2(playerPos.x - rig.npc.point.x, playerPos.z - rig.npc.point.z);
